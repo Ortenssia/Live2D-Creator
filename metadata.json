@@ -1,0 +1,6 @@
+{
+  "name": "Live2D 精细级 PSD 拆分工坊",
+  "description": "基于 Nano Banana 3 的 Live2D 角色精细递归拆分与分层 PSD 导出工作台，支持原生透明底、头部高清局部拆五官与标准图层树导出。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
