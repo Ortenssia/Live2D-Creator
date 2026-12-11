@@ -1,4 +1,4 @@
-import type { CropRegion } from '../types';
+import type { CropRegion } from "../types";
 
 const imageElementCache = new Map<string, Promise<HTMLImageElement>>();
 
@@ -8,32 +8,39 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
 
   const promise = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    img.crossOrigin = "anonymous";
     img.onload = () => resolve(img);
     img.onerror = () => {
       imageElementCache.delete(src);
-      reject(new Error(`图像加载失败: ${src.slice(0, 80)}`));
+      reject(new Error(`图像加载失败: ${src.slice(0, 64)}`));
     };
     img.src = src;
   });
 
-  // Don't cache giant data URLs forever if many regenerations happen
-  if (!src.startsWith('data:')) {
+  if (!src.startsWith("data:")) {
     imageElementCache.set(src, promise);
   }
   return promise;
 }
 
+export function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(`无法读取文件 ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
 /**
  * Edge-preserving flood-fill white background remover with soft fringe decontamination.
- * Only removes white pixels connected to the canvas border, protecting interior whites
- * (like sclera, white shirt, silver hair highlights, and white skirt lace).
+ * Protects interior whites (sclera, white shirt, silver hair highlights, lace).
  */
 export function removeWhiteBackgroundOnCanvas(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  threshold = 24
+  threshold = 22,
 ): void {
   const imgData = ctx.getImageData(0, 0, width, height);
   const data = imgData.data;
@@ -56,7 +63,6 @@ export function removeWhiteBackgroundOnCanvas(
     return minC >= minLuma && maxC - minC <= maxChroma;
   };
 
-  // BFS queue using typed Int32Array for high performance on 1664x2496 images
   const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
@@ -83,35 +89,23 @@ export function removeWhiteBackgroundOnCanvas(
     const curr = queue[head++];
     const cx = curr % width;
     const cy = (curr - cx) / width;
-
     if (cx > 0) enqueue(curr - 1);
     if (cx < width - 1) enqueue(curr + 1);
     if (cy > 0) enqueue(curr - width);
     if (cy < height - 1) enqueue(curr + width);
   }
 
-  // Clear confirmed background pixels
   for (let i = 0; i < total; i++) {
-    if (isBg[i]) {
-      data[i * 4 + 3] = 0;
-    }
+    if (isBg[i]) data[i * 4 + 3] = 0;
   }
 
-  // Soft 1-pixel edge anti-aliasing & white halo decontamination
   const softRange = Math.max(18, threshold * 1.4);
   for (let y = 1; y < height - 1; y++) {
     const row = y * width;
     for (let x = 1; x < width - 1; x++) {
       const idx = row + x;
       if (isBg[idx]) continue;
-
-      const touchesBg =
-        isBg[idx - 1] ||
-        isBg[idx + 1] ||
-        isBg[idx - width] ||
-        isBg[idx + width];
-
-      if (!touchesBg) continue;
+      if (!isBg[idx - 1] && !isBg[idx + 1] && !isBg[idx - width] && !isBg[idx + width]) continue;
 
       const p = idx * 4;
       const r = data[p];
@@ -131,23 +125,17 @@ export function removeWhiteBackgroundOnCanvas(
   ctx.putImageData(imgData, 0, 0);
 }
 
-/**
- * Prepares an image (full canvas or local crop) as a PNG data URL for sending to Nano Banana 3.
- */
 export async function prepareSourceImageForApi(
   src: string,
-  options?: {
-    cropRegion?: CropRegion;
-    maxEdge?: number;
-  }
+  options?: { cropRegion?: CropRegion; maxEdge?: number },
 ): Promise<string> {
   const img = await loadImage(src);
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法初始化 2D 画布上下文');
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("无法初始化 2D 画布上下文");
 
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = "high";
 
   if (options?.cropRegion) {
     const { x, y, w, h } = options.cropRegion;
@@ -165,9 +153,8 @@ export async function prepareSourceImageForApi(
       canvas.height = targetEdge;
       canvas.width = Math.max(1, Math.round(targetEdge * aspect));
     }
-
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/png');
+    return canvas.toDataURL("image/png");
   }
 
   const maxEdge = options?.maxEdge ?? 1536;
@@ -175,48 +162,587 @@ export async function prepareSourceImageForApi(
   canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
   canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/png');
+  return canvas.toDataURL("image/png");
+}
+
+export interface FiducialGeometry {
+  tl: { x: number; y: number };
+  tr: { x: number; y: number };
+  bl: { x: number; y: number };
+  br: { x: number; y: number };
+  padNormX: number;
+  padNormY: number;
+  sizeNormX: number;
+  sizeNormY: number;
+}
+
+export interface FiducialAlignResult {
+  alignedDataUrl: string;
+  detectedCount: number;
+  reprojected: boolean;
+  scaleX: number;
+  scaleY: number;
+  shiftXPx: number;
+  shiftYPx: number;
+  summary: string;
+}
+
+function stampFiducialSquaresOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): FiducialGeometry {
+  const minDim = Math.min(width, height);
+  const pad = Math.max(8, Math.round(minDim * 0.015));
+  const sz = Math.max(18, Math.round(minDim * 0.025));
+
+  const corners: Array<{ color: string; x: number; y: number }> = [
+    { color: "#FF1428", x: pad, y: pad }, // TL Red
+    { color: "#14E628", x: width - pad - sz, y: pad }, // TR Green
+    { color: "#1450FF", x: pad, y: height - pad - sz }, // BL Blue
+    { color: "#FF14E6", x: width - pad - sz, y: height - pad - sz }, // BR Magenta
+  ];
+
+  ctx.save();
+  for (const c of corners) {
+    ctx.fillStyle = c.color;
+    ctx.fillRect(c.x, c.y, sz, sz);
+  }
+  ctx.restore();
+
+  return {
+    tl: { x: (pad + sz * 0.5) / width, y: (pad + sz * 0.5) / height },
+    tr: { x: (width - pad - sz * 0.5) / width, y: (pad + sz * 0.5) / height },
+    bl: { x: (pad + sz * 0.5) / width, y: (height - pad - sz * 0.5) / height },
+    br: { x: (width - pad - sz * 0.5) / width, y: (height - pad - sz * 0.5) / height },
+    padNormX: pad / width,
+    padNormY: pad / height,
+    sizeNormX: sz / width,
+    sizeNormY: sz / height,
+  };
 }
 
 /**
- * Renders any image (parent or split layer) onto an offscreen canvas with optional white-bg cleanup
- * and returns a cached or fresh object URL/data URL for smooth display.
+ * Prepare a source image for `/api/extract-layer` with 4 distinct neon corner
+ * fiducial calibration squares stamped in the corners to lock spatial coordinates.
  */
+export async function prepareSourceImageWithFiducials(
+  src: string,
+  options?: { cropRegion?: CropRegion; maxEdge?: number },
+): Promise<{ dataUrl: string; geometry: FiducialGeometry }> {
+  const baseUrl = await prepareSourceImageForApi(src, options);
+  const img = await loadImage(baseUrl);
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("无法创建锚点画布");
+  ctx.drawImage(img, 0, 0);
+  const geometry = stampFiducialSquaresOnCanvas(ctx, canvas.width, canvas.height);
+  return { dataUrl: canvas.toDataURL("image/png"), geometry };
+}
+
+/**
+ * Detect the 4 neon corner fiducial squares on an extracted layer image,
+ * erase them cleanly, and mathematically re-project the layer back to exact
+ * 1:1 canvas alignment (canceling any model zoom or pixel drift).
+ */
+export async function alignAndStripFiducialMarkers(
+  imageDataUrl: string,
+  expected: FiducialGeometry,
+): Promise<FiducialAlignResult> {
+  const img = await loadImage(imageDataUrl);
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const sctx = srcCanvas.getContext("2d");
+  if (!sctx) {
+    return {
+      alignedDataUrl: imageDataUrl,
+      detectedCount: 0,
+      reprojected: false,
+      scaleX: 1,
+      scaleY: 1,
+      shiftXPx: 0,
+      shiftYPx: 0,
+      summary: "跳过角标对齐",
+    };
+  }
+  sctx.drawImage(img, 0, 0);
+  const imgData = sctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  type CornerKey = "tl" | "tr" | "bl" | "br";
+  // Search outer 22% corner bands with strict vivid-neon predicates so warm skin/blush/lineart
+  // can never be mistaken for a corner calibration square.
+  const bandX = Math.floor(w * 0.22);
+  const bandY = Math.floor(h * 0.22);
+  const detectors: Array<{
+    key: CornerKey;
+    x0: number;
+    x1: number;
+    y0: number;
+    y1: number;
+    match: (r: number, g: number, b: number, a: number) => boolean;
+  }> = [
+    {
+      key: "tl",
+      x0: 0,
+      x1: bandX,
+      y0: 0,
+      y1: bandY,
+      match: (r, g, b, a) => a > 90 && r >= 185 && g <= 95 && b <= 110 && r - g >= 110 && r - b >= 95,
+    },
+    {
+      key: "tr",
+      x0: w - bandX,
+      x1: w,
+      y0: 0,
+      y1: bandY,
+      match: (r, g, b, a) => a > 90 && g >= 170 && r <= 105 && b <= 115 && g - r >= 90 && g - b >= 85,
+    },
+    {
+      key: "bl",
+      x0: 0,
+      x1: bandX,
+      y0: h - bandY,
+      y1: h,
+      match: (r, g, b, a) => a > 90 && b >= 180 && r <= 100 && g <= 135 && b - r >= 95 && b - g >= 65,
+    },
+    {
+      key: "br",
+      x0: w - bandX,
+      x1: w,
+      y0: h - bandY,
+      y1: h,
+      match: (r, g, b, a) => a > 90 && r >= 175 && b >= 165 && g <= 105 && r - g >= 95 && b - g >= 85,
+    },
+  ];
+
+  const found: Array<{
+    key: CornerKey;
+    dx: number;
+    dy: number;
+    ex: number;
+    ey: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }> = [];
+
+  for (const det of detectors) {
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    let minX = w;
+    let minY = h;
+    let maxX = 0;
+    let maxY = 0;
+
+    for (let y = det.y0; y < det.y1; y++) {
+      const row = y * w;
+      for (let x = det.x0; x < det.x1; x++) {
+        const p = (row + x) * 4;
+        if (det.match(data[p], data[p + 1], data[p + 2], data[p + 3])) {
+          sumX += x;
+          sumY += y;
+          count++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (count >= 25) {
+      const cx = sumX / count;
+      const cy = sumY / count;
+      // Clamp erasure bounds to a tight local square around the marker centroid so a single stray
+      // pixel can NEVER expand the erased rectangle into the character's face or body.
+      const maxHalfX = Math.max(24, Math.round((expected.sizeNormX * 1.15 + 0.015) * w));
+      const maxHalfY = Math.max(24, Math.round((expected.sizeNormY * 1.15 + 0.015) * h));
+      const target = expected[det.key];
+      found.push({
+        key: det.key,
+        dx: cx / w,
+        dy: cy / h,
+        ex: target.x,
+        ey: target.y,
+        minX: Math.max(minX, Math.floor(cx - maxHalfX)),
+        minY: Math.max(minY, Math.floor(cy - maxHalfY)),
+        maxX: Math.min(maxX, Math.ceil(cx + maxHalfX)),
+        maxY: Math.min(maxY, Math.ceil(cy + maxHalfY)),
+      });
+    }
+  }
+
+  // Erase detected marker bounding boxes (+ generous margin for anti-aliased neon halo)
+  const padPx = Math.max(10, Math.round(Math.min(w, h) * 0.012));
+  for (const f of found) {
+    const x0 = Math.max(0, f.minX - padPx);
+    const y0 = Math.max(0, f.minY - padPx);
+    const x1 = Math.min(w, f.maxX + padPx + 1);
+    const y1 = Math.min(h, f.maxY + padPx + 1);
+    for (let y = y0; y < y1; y++) {
+      const row = y * w;
+      for (let x = x0; x < x1; x++) {
+        data[(row + x) * 4 + 3] = 0;
+      }
+    }
+  }
+
+  // Also clear any leftover faint neon pixels inside the 4 extreme expected corner squares
+  const clearCornerMarginX = Math.ceil((expected.padNormX + expected.sizeNormX + 0.015) * w);
+  const clearCornerMarginY = Math.ceil((expected.padNormY + expected.sizeNormY + 0.015) * h);
+  const cornerRects = [
+    [0, 0, clearCornerMarginX, clearCornerMarginY],
+    [w - clearCornerMarginX, 0, w, clearCornerMarginY],
+    [0, h - clearCornerMarginY, clearCornerMarginX, h],
+    [w - clearCornerMarginX, h - clearCornerMarginY, w, h],
+  ];
+  for (const [rx0, ry0, rx1, ry1] of cornerRects) {
+    for (let y = Math.max(0, ry0); y < Math.min(h, ry1); y++) {
+      const row = y * w;
+      for (let x = Math.max(0, rx0); x < Math.min(w, rx1); x++) {
+        const p = (row + x) * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        // Only wipe vivid neon remnants, never touching soft silver hair if any reached a corner
+        if (maxC - minC >= 45 && maxC >= 110) {
+          data[p + 3] = 0;
+        }
+      }
+    }
+  }
+  sctx.putImageData(imgData, 0, 0);
+
+  // Solve least-squares 1D linear transform (target = scale * detected + offset)
+  const fit1D = (pairs: Array<[number, number]>): { scale: number; offset: number } | null => {
+    if (pairs.length < 2) return null;
+    const minD = Math.min(...pairs.map((p) => p[0]));
+    const maxD = Math.max(...pairs.map((p) => p[0]));
+    if (maxD - minD < 0.35) return null;
+    const n = pairs.length;
+    const meanD = pairs.reduce((acc, p) => acc + p[0], 0) / n;
+    const meanE = pairs.reduce((acc, p) => acc + p[1], 0) / n;
+    let num = 0;
+    let den = 0;
+    for (const [d, e] of pairs) {
+      num += (d - meanD) * (e - meanE);
+      den += (d - meanD) * (d - meanD);
+    }
+    if (den < 1e-6) return null;
+    const scale = num / den;
+    const offset = meanE - scale * meanD;
+    return { scale, offset };
+  };
+
+  let scaleX = 1;
+  let offsetX = 0;
+  let scaleY = 1;
+  let offsetY = 0;
+  let reprojected = false;
+
+  if (found.length >= 2) {
+    const fx = fit1D(found.map((f) => [f.dx, f.ex]));
+    const fy = fit1D(found.map((f) => [f.dy, f.ey]));
+
+    if (fx && fy) {
+      scaleX = fx.scale;
+      offsetX = fx.offset;
+      scaleY = fy.scale;
+      offsetY = fy.offset;
+    } else if (fx) {
+      scaleX = fx.scale;
+      offsetX = fx.offset;
+      scaleY = fx.scale;
+      offsetY = found.reduce((acc, f) => acc + (f.ey - scaleY * f.dy), 0) / found.length;
+    } else if (fy) {
+      scaleY = fy.scale;
+      offsetY = fy.offset;
+      scaleX = fy.scale;
+      offsetX = found.reduce((acc, f) => acc + (f.ex - scaleX * f.dx), 0) / found.length;
+    }
+
+    if (scaleX >= 0.55 && scaleX <= 1.85 && scaleY >= 0.55 && scaleY <= 1.85) {
+      const outCanvas = document.createElement("canvas");
+      outCanvas.width = w;
+      outCanvas.height = h;
+      const octx = outCanvas.getContext("2d");
+      if (octx) {
+        octx.imageSmoothingEnabled = true;
+        octx.imageSmoothingQuality = "high";
+        octx.clearRect(0, 0, w, h);
+        octx.drawImage(srcCanvas, offsetX * w, offsetY * h, scaleX * w, scaleY * h);
+        const shiftXPx = Math.round(((scaleX * 0.5 + offsetX) - 0.5) * w);
+        const shiftYPx = Math.round(((scaleY * 0.5 + offsetY) - 0.5) * h);
+        reprojected = true;
+        return {
+          alignedDataUrl: outCanvas.toDataURL("image/png"),
+          detectedCount: found.length,
+          reprojected,
+          scaleX,
+          scaleY,
+          shiftXPx,
+          shiftYPx,
+          summary: `${found.length}/4 角标锁位 (缩放 ${scaleX.toFixed(2)}×${scaleY.toFixed(2)}, 校正 ${shiftXPx >= 0 ? "+" : ""}${shiftXPx},${shiftYPx >= 0 ? "+" : ""}${shiftYPx}px)`,
+        };
+      }
+    }
+  }
+
+  return {
+    alignedDataUrl: srcCanvas.toDataURL("image/png"),
+    detectedCount: found.length,
+    reprojected: false,
+    scaleX: 1,
+    scaleY: 1,
+    shiftXPx: 0,
+    shiftYPx: 0,
+    summary:
+      found.length >= 2
+        ? `检测到 ${found.length}/4 角标但比例异常，保留原尺寸`
+        : `仅检测到 ${found.length}/4 角标（可能发生缩放跑偏）`,
+  };
+}
+
+/**
+ * Detect whether an image returned under `transparentBg: true` actually painted
+ * an opaque gray-and-white fake checkerboard pattern instead of real alpha=0 transparency.
+ */
+export async function detectFakeCheckerboard(
+  imageDataUrl: string,
+): Promise<{ isFakeCheckerboard: boolean; opaqueRatio: number }> {
+  const img = await loadImage(imageDataUrl);
+  const w = Math.min(320, img.naturalWidth);
+  const h = Math.min(320, img.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return { isFakeCheckerboard: false, opaqueRatio: 1 };
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  let total = 0;
+  let opaque = 0;
+  let neutralGray = 0;
+  let neutralWhite = 0;
+  let transitions = 0;
+
+  // Classify pixels into 0=other, 1=neutral-gray tile, 2=neutral-white tile
+  const grid = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 4;
+    const a = data[p + 3];
+    total++;
+    if (a > 220) {
+      opaque++;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const lum = (r + g + b) / 3;
+      if (maxC - minC <= 12) {
+        if (lum >= 165 && lum <= 236) {
+          neutralGray++;
+          grid[i] = 1;
+        } else if (lum > 236) {
+          neutralWhite++;
+          grid[i] = 2;
+        }
+      }
+    }
+  }
+
+  const opaqueRatio = opaque / Math.max(1, total);
+  if (opaqueRatio < 0.72) {
+    return { isFakeCheckerboard: false, opaqueRatio };
+  }
+
+  const grayRatio = neutralGray / Math.max(1, total);
+  const whiteRatio = neutralWhite / Math.max(1, total);
+  if (grayRatio < 0.16 || whiteRatio < 0.16) {
+    return { isFakeCheckerboard: false, opaqueRatio };
+  }
+
+  // Count alternating gray <-> white transitions along rows and columns
+  for (let y = 0; y < h; y += 2) {
+    let last = 0;
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const v = grid[row + x];
+      if (v > 0) {
+        if (last > 0 && v !== last) transitions++;
+        last = v;
+      }
+    }
+  }
+  const avgTransitionsPerRow = transitions / Math.max(1, h / 2);
+  return {
+    isFakeCheckerboard: avgTransitionsPerRow >= 4.0,
+    opaqueRatio,
+  };
+}
+
+/**
+ * Split a paired symmetric extraction (both eyes/eyelashes/brows/irises/legs generated together)
+ * cleanly into viewer-LEFT (character right) and viewer-RIGHT (character left) transparent PNGs
+ * along the lowest-density vertical midline valley (nose bridge / center gap).
+ */
+export async function splitPairedImageAtMidline(
+  imageDataUrl: string,
+  options?: { splitXNorm?: number; searchRange?: [number, number] },
+): Promise<{
+  viewerLeftDataUrl: string;
+  viewerRightDataUrl: string;
+  splitXNorm: number;
+}> {
+  const img = await loadImage(imageDataUrl);
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const sctx = srcCanvas.getContext("2d");
+  if (!sctx) throw new Error("无法创建对称切分画布");
+  sctx.drawImage(img, 0, 0);
+  const data = sctx.getImageData(0, 0, w, h).data;
+
+  let splitX = Math.round((options?.splitXNorm ?? 0.5) * w);
+  if (typeof options?.splitXNorm !== "number") {
+    const [r0, r1] = options?.searchRange ?? [0.36, 0.64];
+    const xStart = Math.max(1, Math.floor(r0 * w));
+    const xEnd = Math.min(w - 2, Math.ceil(r1 * w));
+
+    // Find bounding x-center of all non-transparent pixels first, then search valley around it
+    let sumX = 0;
+    let totalA = 0;
+    for (let y = 0; y < h; y += 2) {
+      const row = y * w;
+      for (let x = 0; x < w; x += 2) {
+        const a = data[(row + x) * 4 + 3];
+        if (a > 30) {
+          sumX += x * a;
+          totalA += a;
+        }
+      }
+    }
+    const centerBias = totalA > 0 ? sumX / totalA : w * 0.5;
+
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let x = xStart; x <= xEnd; x++) {
+      let colDensity = 0;
+      for (let y = 0; y < h; y += 2) {
+        colDensity += data[(y * w + x) * 4 + 3];
+      }
+      // Slight gentle preference toward the centroid so empty wide valleys pick the exact center
+      const distPenalty = Math.abs(x - centerBias) * 4.0;
+      const score = colDensity + distPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        splitX = x;
+      }
+    }
+  }
+
+  const leftCanvas = document.createElement("canvas");
+  leftCanvas.width = w;
+  leftCanvas.height = h;
+  const lctx = leftCanvas.getContext("2d")!;
+  lctx.drawImage(srcCanvas, 0, 0, splitX, h, 0, 0, splitX, h);
+
+  const rightCanvas = document.createElement("canvas");
+  rightCanvas.width = w;
+  rightCanvas.height = h;
+  const rctx = rightCanvas.getContext("2d")!;
+  rctx.drawImage(srcCanvas, splitX, 0, w - splitX, h, splitX, 0, w - splitX, h);
+
+  return {
+    viewerLeftDataUrl: leftCanvas.toDataURL("image/png"),
+    viewerRightDataUrl: rightCanvas.toDataURL("image/png"),
+    splitXNorm: splitX / w,
+  };
+}
+
+/**
+ * Resolve a parent layer image onto a full-canvas PNG data URL so child layers
+ * can hierarchically peel from it at exact full-canvas coordinates.
+ */
+export async function renderParentLayerAsSource(options: {
+  parentImageUrl: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  parentCropRegion?: CropRegion;
+  removeWhiteBg?: boolean;
+  matteThreshold?: number;
+}): Promise<string> {
+  const img = await loadImage(options.parentImageUrl);
+  const canvas = document.createElement("canvas");
+  canvas.width = options.canvasWidth;
+  canvas.height = options.canvasHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("无法创建父层画布");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (options.parentCropRegion) {
+    const cr = options.parentCropRegion;
+    ctx.drawImage(
+      img,
+      Math.round(cr.x * canvas.width),
+      Math.round(cr.y * canvas.height),
+      Math.max(1, Math.round(cr.w * canvas.width)),
+      Math.max(1, Math.round(cr.h * canvas.height)),
+    );
+  } else {
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+
+  if (options.removeWhiteBg) {
+    removeWhiteBackgroundOnCanvas(ctx, canvas.width, canvas.height, options.matteThreshold ?? 22);
+  }
+  return canvas.toDataURL("image/png");
+}
+
 const processedUrlCache = new Map<string, string>();
 
 export async function getProcessedDisplayUrl(
   src: string,
   removeWhiteBg: boolean,
-  matteThreshold: number
+  matteThreshold: number,
 ): Promise<string> {
   if (!removeWhiteBg) return src;
-  const cacheKey = `${src.slice(0, 120)}::${src.length}::${matteThreshold}`;
+  const cacheKey = `${src.slice(0, 96)}::${src.length}::${matteThreshold}`;
   const cached = processedUrlCache.get(cacheKey);
   if (cached) return cached;
 
   const img = await loadImage(src);
-  const canvas = document.createElement('canvas');
+  const canvas = document.createElement("canvas");
   canvas.width = img.naturalWidth;
   canvas.height = img.naturalHeight;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext("2d");
   if (!ctx) return src;
 
   ctx.drawImage(img, 0, 0);
   removeWhiteBackgroundOnCanvas(ctx, canvas.width, canvas.height, matteThreshold);
 
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, 'image/png')
-  );
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) return src;
-
   const url = URL.createObjectURL(blob);
   processedUrlCache.set(cacheKey, url);
   return url;
 }
 
-/**
- * Renders a layer directly into a tightly placed canvas for PSD export or full-canvas PNG export.
- */
 export async function renderLayerForExport(options: {
   src: string;
   canvasWidth: number;
@@ -234,13 +760,13 @@ export async function renderLayerForExport(options: {
     const width = Math.max(1, Math.round(options.cropRegion.w * options.canvasWidth));
     const height = Math.max(1, Math.round(options.cropRegion.h * options.canvasHeight));
 
-    const canvas = document.createElement('canvas');
+    const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('无法创建导出画布');
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法创建导出画布");
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, width, height);
     if (options.removeWhiteBg) {
       removeWhiteBackgroundOnCanvas(ctx, width, height, options.matteThreshold ?? 22);
@@ -248,13 +774,13 @@ export async function renderLayerForExport(options: {
     return { canvas, left, top };
   }
 
-  const canvas = document.createElement('canvas');
+  const canvas = document.createElement("canvas");
   canvas.width = options.canvasWidth;
   canvas.height = options.canvasHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建导出画布');
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("无法创建导出画布");
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = "high";
 
   if (options.cropRegion) {
     const left = Math.round(options.cropRegion.x * options.canvasWidth);
@@ -262,12 +788,11 @@ export async function renderLayerForExport(options: {
     const width = Math.max(1, Math.round(options.cropRegion.w * options.canvasWidth));
     const height = Math.max(1, Math.round(options.cropRegion.h * options.canvasHeight));
 
-    // Process matte on a temp canvas if needed before pasting
     if (options.removeWhiteBg) {
-      const tmp = document.createElement('canvas');
+      const tmp = document.createElement("canvas");
       tmp.width = width;
       tmp.height = height;
-      const tctx = tmp.getContext('2d');
+      const tctx = tmp.getContext("2d");
       if (tctx) {
         tctx.drawImage(img, 0, 0, width, height);
         removeWhiteBackgroundOnCanvas(tctx, width, height, options.matteThreshold ?? 22);
@@ -283,10 +808,57 @@ export async function renderLayerForExport(options: {
         ctx,
         options.canvasWidth,
         options.canvasHeight,
-        options.matteThreshold ?? 22
+        options.matteThreshold ?? 22,
       );
     }
   }
 
   return { canvas, left: 0, top: 0 };
+}
+
+export function trimCanvasWithPadding(
+  sourceCanvas: HTMLCanvasElement,
+  padding = 12,
+  alphaThreshold = 8,
+): { canvas: HTMLCanvasElement; x: number; y: number; width: number; height: number } | null {
+  const w = sourceCanvas.width;
+  const h = sourceCanvas.height;
+  const ctx = sourceCanvas.getContext("2d");
+  if (!ctx) return null;
+  const { data } = ctx.getImageData(0, 0, w, h);
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < h; y++) {
+    const rowOffset = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[rowOffset + x * 4 + 3] > alphaThreshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) return null;
+
+  const x0 = Math.max(0, minX - padding);
+  const y0 = Math.max(0, minY - padding);
+  const x1 = Math.min(w - 1, maxX + padding);
+  const y1 = Math.min(h - 1, maxY + padding);
+  const cropW = x1 - x0 + 1;
+  const cropH = y1 - y0 + 1;
+
+  const out = document.createElement("canvas");
+  out.width = cropW;
+  out.height = cropH;
+  const outCtx = out.getContext("2d");
+  if (!outCtx) return null;
+  outCtx.drawImage(sourceCanvas, x0, y0, cropW, cropH, 0, 0, cropW, cropH);
+
+  return { canvas: out, x: x0, y: y0, width: cropW, height: cropH };
 }

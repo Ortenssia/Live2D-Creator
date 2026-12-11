@@ -1,0 +1,563 @@
+import type {
+  AvatarBoneId,
+  AvatarDeformer,
+  AvatarHitZone,
+  AvatarRole,
+  AvatarSide,
+  CropRegion,
+  LayerGroup,
+  SoftStripChannel,
+  SplitLayer,
+} from "../types";
+
+export const DEFAULT_FACE_CROP: CropRegion = {
+  x: 0.32,
+  y: 0.06,
+  w: 0.36,
+  h: 0.24,
+};
+
+export const ROLE_OPTIONS: Array<{ value: AvatarRole; label: string }> = [
+  { value: "face", label: "脸部底色 (face)" },
+  { value: "eyebrow", label: "眉毛 (eyebrow)" },
+  { value: "eyelash", label: "睫毛/眼眶 (eyelash)" },
+  { value: "eyewhite", label: "眼白 (eyewhite)" },
+  { value: "iris", label: "虹膜/瞳孔 (iris)" },
+  { value: "iris_highlight", label: "瞳孔高光 (iris_highlight)" },
+  { value: "nose", label: "鼻子 (nose)" },
+  { value: "mouth", label: "嘴巴 (mouth)" },
+  { value: "blush", label: "腮红 (blush)" },
+  { value: "ear", label: "耳朵 (ear)" },
+  { value: "front_hair", label: "前发/鬓角 (front_hair)" },
+  { value: "back_hair", label: "后发 (back_hair)" },
+  { value: "headwear", label: "头饰/帽子 (headwear)" },
+  { value: "neck", label: "颈部 (neck)" },
+  { value: "torso", label: "躯干素体 (torso)" },
+  { value: "topwear", label: "上装/领口 (topwear)" },
+  { value: "cloak", label: "外套/披风 (cloak)" },
+  { value: "sleeve", label: "衣袖 (sleeve)" },
+  { value: "arm", label: "手臂/手 (arm)" },
+  { value: "skirt", label: "裙摆/下装 (skirt)" },
+  { value: "leg", label: "腿部 (leg)" },
+  { value: "footwear", label: "鞋袜/靴子 (footwear)" },
+  { value: "prop", label: "手持道具 (prop)" },
+  { value: "accessory", label: "饰品/胸针 (accessory)" },
+];
+
+export const BONE_OPTIONS: Array<{ value: AvatarBoneId; label: string }> = [
+  { value: "head", label: "头部 (head)" },
+  { value: "neck", label: "颈部 (neck)" },
+  { value: "torso", label: "躯干 (torso)" },
+  { value: "waist", label: "腰臀 (waist)" },
+  { value: "shoulder_l", label: "角色左肩 (shoulder_l)" },
+  { value: "shoulder_r", label: "角色右肩 (shoulder_r)" },
+  { value: "feet", label: "双足根骨 (feet)" },
+];
+
+export const SIDE_OPTIONS: Array<{ value: AvatarSide; label: string }> = [
+  { value: "center", label: "居中 (center)" },
+  { value: "left", label: "角色左侧 (left · 画面偏右)" },
+  { value: "right", label: "角色右侧 (right · 画面偏左)" },
+];
+
+export const HIT_ZONE_OPTIONS: Array<{ value: AvatarHitZone; label: string }> = [
+  { value: "none", label: "无互动区 (none)" },
+  { value: "head", label: "头部 (head)" },
+  { value: "cheek", label: "脸颊 (cheek)" },
+  { value: "chest", label: "胸口/领口 (chest)" },
+  { value: "skirt", label: "裙摆 (skirt)" },
+  { value: "thigh", label: "腿部 (thigh)" },
+  { value: "hand", label: "手臂/手 (hand)" },
+  { value: "foot", label: "足部 (foot)" },
+];
+
+export const SOFT_CHANNEL_OPTIONS: Array<{ value: SoftStripChannel; label: string }> = [
+  { value: "hair_front", label: "前发物理 (hair_front)" },
+  { value: "hair_back", label: "后发物理 (hair_back)" },
+  { value: "skirt", label: "裙摆物理 (skirt)" },
+  { value: "cloak", label: "外套/披风物理 (cloak)" },
+  { value: "sleeve", label: "衣袖物理 (sleeve)" },
+  { value: "ribbon", label: "丝带/领结物理 (ribbon)" },
+  { value: "headwear", label: "帽饰物理 (headwear)" },
+];
+
+export const MOUTH_VARIANT_SLOTS = ["a", "i", "u", "e", "o", "smile", "pout", "closed"];
+export const EYE_VARIANT_PRESETS = ["jitome", "star", "avert", "closed_smug"];
+
+export function defaultSemanticsForRole(
+  role: AvatarRole,
+  side: AvatarSide = "center",
+): {
+  bone: AvatarBoneId;
+  hitZone: AvatarHitZone;
+  depth: number;
+  deformer: AvatarDeformer;
+} {
+  switch (role) {
+    case "headwear":
+      return {
+        bone: "head",
+        hitZone: "head",
+        depth: 0.2,
+        deformer: { type: "soft_strip", channel: "headwear", pin_top_v: 0.45, sway_gain: 0.4, flutter_gain: 0.35 },
+      };
+    case "front_hair":
+      return {
+        bone: "head",
+        hitZone: "head",
+        depth: 0.26,
+        deformer: { type: "soft_strip", channel: "hair_front", pin_top_v: 0.22, sway_gain: 0.9, flutter_gain: 0.7 },
+      };
+    case "back_hair":
+      return {
+        bone: "head",
+        hitZone: "head",
+        depth: 0.84,
+        deformer: { type: "soft_strip", channel: "hair_back", pin_top_v: 0.25, sway_gain: 1.15, flutter_gain: 0.85 },
+      };
+    case "eyebrow":
+    case "eyelash":
+    case "eyewhite":
+    case "iris":
+    case "iris_highlight":
+    case "nose":
+    case "mouth":
+    case "blush":
+    case "face":
+    case "ear":
+      return { bone: "head", hitZone: "cheek", depth: 0.38, deformer: { type: "none" } };
+    case "neck":
+      return { bone: "neck", hitZone: "chest", depth: 0.52, deformer: { type: "none" } };
+    case "topwear":
+    case "torso":
+      return { bone: "torso", hitZone: "chest", depth: 0.56, deformer: { type: "none" } };
+    case "accessory":
+      return {
+        bone: "torso",
+        hitZone: "chest",
+        depth: 0.49,
+        deformer: { type: "soft_strip", channel: "ribbon", pin_top_v: 0.35, sway_gain: 0.65, flutter_gain: 0.55 },
+      };
+    case "cloak":
+      return {
+        bone: "torso",
+        hitZone: "chest",
+        depth: 0.58,
+        deformer: { type: "soft_strip", channel: "cloak", pin_top_v: 0.2, sway_gain: 1.05, flutter_gain: 0.8 },
+      };
+    case "sleeve":
+      return {
+        bone: side === "left" ? "shoulder_l" : side === "right" ? "shoulder_r" : "torso",
+        hitZone: "hand",
+        depth: 0.55,
+        deformer: { type: "soft_strip", channel: "sleeve", pin_top_v: 0.25, sway_gain: 0.85, flutter_gain: 0.65 },
+      };
+    case "arm":
+    case "prop":
+      return {
+        bone: side === "left" ? "shoulder_l" : side === "right" ? "shoulder_r" : "torso",
+        hitZone: "hand",
+        depth: 0.65,
+        deformer: { type: "none" },
+      };
+    case "skirt":
+      return {
+        bone: "waist",
+        hitZone: "skirt",
+        depth: 0.6,
+        deformer: { type: "soft_strip", channel: "skirt", pin_top_v: 0.18, sway_gain: 1.0, flutter_gain: 0.85 },
+      };
+    case "leg":
+      return { bone: "feet", hitZone: "thigh", depth: 0.67, deformer: { type: "none" } };
+    case "footwear":
+      return { bone: "feet", hitZone: "foot", depth: 0.63, deformer: { type: "none" } };
+  }
+}
+
+export function slugify(input: string, fallback = "layer"): string {
+  const cleaned = input
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/_+/g, "_")
+    .replace(/_+$/, "");
+  return cleaned || fallback;
+}
+
+function makeLayer(
+  partial: Pick<SplitLayer, "id" | "groupId" | "name" | "psdName" | "role" | "side" | "prompt"> &
+    Partial<SplitLayer>,
+): SplitLayer {
+  const defaults = defaultSemanticsForRole(partial.role, partial.side);
+  return {
+    status: "pending",
+    imageUrl: null,
+    visible: true,
+    opacity: 100,
+    removeWhiteBg: true,
+    matteThreshold: 22,
+    checkedForSplit: true,
+    bone: defaults.bone,
+    hitZone: defaults.hitZone,
+    depth: defaults.depth,
+    blendMode: "normal",
+    deformer: defaults.deformer,
+    variantKind: "none",
+    ...partial,
+  };
+}
+
+/**
+ * Garment-neutral standard layered avatar template (zero bundled PNGs, zero forced cloak/hat).
+ * Users can freely add/remove groups (e.g., headwear, cloak, props) or replace via AI Visual Auto-Planner.
+ */
+export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitLayer[] } {
+  const groups: LayerGroup[] = [
+    {
+      id: "group-front-hair",
+      name: "前发与鬓角",
+      psdFolderName: "01_Hair_Front",
+      description: "刘海、呆毛与左右侧发，绑定头部并附带前发物理。",
+      visible: true,
+      expanded: true,
+    },
+    {
+      id: "group-face",
+      name: "头部与五官",
+      psdFolderName: "02_Head_Face",
+      description: "眉、睫毛、眼白、虹膜、高光、鼻、嘴、腮红与补全后的裸脸底。",
+      visible: true,
+      expanded: true,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+    },
+    {
+      id: "group-outfit",
+      name: "上装、下装与饰品",
+      psdFolderName: "03_Outfit",
+      description: "依据当前服饰按需调整：可增删领结、外套、衣袖或裙摆图层。",
+      visible: true,
+      expanded: false,
+    },
+    {
+      id: "group-body",
+      name: "素体、四肢与鞋袜",
+      psdFolderName: "04_Body_Limbs",
+      description: "颈部、躯干、左右手臂、左右双腿与鞋袜。",
+      visible: true,
+      expanded: false,
+    },
+    {
+      id: "group-back-hair",
+      name: "后发大底",
+      psdFolderName: "05_Hair_Back",
+      description: "位于躯干与衣物后方的完整后发，需补全颈肩遮挡区域。",
+      visible: true,
+      expanded: false,
+    },
+  ];
+
+  const layers: SplitLayer[] = [
+    // Front Hair
+    makeLayer({
+      id: "front_hair_bangs",
+      groupId: "group-front-hair",
+      name: "前发刘海",
+      psdName: "Hair_Front_Bangs",
+      role: "front_hair",
+      side: "center",
+      depth: 0.24,
+      prompt: "Extract ONLY the forehead front bangs and ahoge strands above the eyes. Exclude outer side locks, face, and back hair.",
+    }),
+    makeLayer({
+      id: "front_hair_side_l",
+      groupId: "group-front-hair",
+      name: "角色左侧鬓发",
+      psdName: "Hair_Side_L",
+      role: "front_hair",
+      side: "left",
+      depth: 0.27,
+      prompt: "Extract ONLY the character's LEFT side hair lock (on the viewer's RIGHT side of the face). Remove bangs, face, and back hair.",
+    }),
+    makeLayer({
+      id: "front_hair_side_r",
+      groupId: "group-front-hair",
+      name: "角色右侧鬓发",
+      psdName: "Hair_Side_R",
+      role: "front_hair",
+      side: "right",
+      depth: 0.27,
+      prompt: "Extract ONLY the character's RIGHT side hair lock (on the viewer's LEFT side of the face). Remove bangs, face, and back hair.",
+    }),
+
+    // Face
+    makeLayer({
+      id: "eyebrow_l",
+      groupId: "group-face",
+      name: "角色左眉",
+      psdName: "Eyebrow_L",
+      role: "eyebrow",
+      side: "left",
+      depth: 0.34,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's LEFT eyebrow (viewer's right side). Remove hair, eyes, and skin.",
+    }),
+    makeLayer({
+      id: "eyebrow_r",
+      groupId: "group-face",
+      name: "角色右眉",
+      psdName: "Eyebrow_R",
+      role: "eyebrow",
+      side: "right",
+      depth: 0.34,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's RIGHT eyebrow (viewer's left side). Remove hair, eyes, and skin.",
+    }),
+    makeLayer({
+      id: "eyelash_l",
+      groupId: "group-face",
+      name: "角色左睫毛",
+      psdName: "Eyelash_L",
+      role: "eyelash",
+      side: "left",
+      depth: 0.35,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's LEFT upper & lower eyelashes and eyelid line (viewer's right eye). Remove iris, sclera, and skin.",
+    }),
+    makeLayer({
+      id: "eyelash_r",
+      groupId: "group-face",
+      name: "角色右睫毛",
+      psdName: "Eyelash_R",
+      role: "eyelash",
+      side: "right",
+      depth: 0.35,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's RIGHT upper & lower eyelashes and eyelid line (viewer's left eye). Remove iris, sclera, and skin.",
+    }),
+    makeLayer({
+      id: "iris_l",
+      groupId: "group-face",
+      name: "角色左瞳孔",
+      psdName: "Iris_L",
+      role: "iris",
+      side: "left",
+      depth: 0.37,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's LEFT colored iris & pupil including eye highlights (viewer's right eye). Inpaint the top iris edge behind the upper lash.",
+    }),
+    makeLayer({
+      id: "iris_r",
+      groupId: "group-face",
+      name: "角色右瞳孔",
+      psdName: "Iris_R",
+      role: "iris",
+      side: "right",
+      depth: 0.37,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's RIGHT colored iris & pupil including eye highlights (viewer's left eye). Inpaint the top iris edge behind the upper lash.",
+    }),
+    makeLayer({
+      id: "eyewhite_l",
+      groupId: "group-face",
+      name: "角色左眼白",
+      psdName: "Eyewhite_L",
+      role: "eyewhite",
+      side: "left",
+      depth: 0.38,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's LEFT sclera/eye white shape (viewer's right eye), cleanly filled as an intact almond shape behind the iris.",
+    }),
+    makeLayer({
+      id: "eyewhite_r",
+      groupId: "group-face",
+      name: "角色右眼白",
+      psdName: "Eyewhite_R",
+      role: "eyewhite",
+      side: "right",
+      depth: 0.38,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's RIGHT sclera/eye white shape (viewer's left eye), cleanly filled as an intact almond shape behind the iris.",
+    }),
+    makeLayer({
+      id: "mouth",
+      groupId: "group-face",
+      name: "默认嘴巴",
+      psdName: "Mouth_Base",
+      role: "mouth",
+      side: "center",
+      depth: 0.38,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's mouth line and lip shading. Remove all surrounding skin.",
+    }),
+    makeLayer({
+      id: "nose",
+      groupId: "group-face",
+      name: "鼻尖",
+      psdName: "Nose",
+      role: "nose",
+      side: "center",
+      depth: 0.39,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the small anime nose line and subtle nose shadow.",
+    }),
+    makeLayer({
+      id: "blush",
+      groupId: "group-face",
+      name: "腮红",
+      psdName: "Blush",
+      role: "blush",
+      side: "center",
+      depth: 0.39,
+      visible: false,
+      opacity: 60,
+      variantKind: "blush",
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the soft pink cheek blush strokes on both cheeks.",
+    }),
+    makeLayer({
+      id: "face",
+      groupId: "group-face",
+      name: "裸脸底",
+      psdName: "Face_Base",
+      role: "face",
+      side: "center",
+      depth: 0.41,
+      useLocalCrop: true,
+      cropRegion: DEFAULT_FACE_CROP,
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the bare face skin and jawline silhouette. Completely REMOVE eyebrows, eyelashes, eyes, nose, mouth, blush, and front hair, seamlessly inpainting smooth matching skin across the forehead and eye/mouth zones.",
+    }),
+
+    // Outfit
+    makeLayer({
+      id: "topwear_main",
+      groupId: "group-outfit",
+      name: "上装主体",
+      psdName: "Outfit_Topwear",
+      role: "topwear",
+      side: "center",
+      depth: 0.55,
+      prompt: "Extract ONLY the main upper-body garment (shirt/blouse/dress bodice/collar). Remove arms, hair overlap, and skirt, cleanly inpainting hair-occluded collar/shoulder details.",
+    }),
+    makeLayer({
+      id: "skirt_main",
+      groupId: "group-outfit",
+      name: "下装/裙摆",
+      psdName: "Outfit_Skirt",
+      role: "skirt",
+      side: "center",
+      depth: 0.59,
+      prompt: "Extract ONLY the skirt or lower-body garment. Remove legs, upper bodice, and overhanging hair.",
+    }),
+
+    // Body & Limbs
+    makeLayer({
+      id: "neck",
+      groupId: "group-body",
+      name: "颈部",
+      psdName: "Body_Neck",
+      role: "neck",
+      side: "center",
+      depth: 0.52,
+      prompt: "Extract ONLY the neck and upper collarbone skin, extending slightly upward under the chin and downward under the collar so head tilt never exposes a gap.",
+    }),
+    makeLayer({
+      id: "arm_l",
+      groupId: "group-body",
+      name: "角色左臂",
+      psdName: "Arm_L",
+      role: "arm",
+      side: "left",
+      depth: 0.65,
+      prompt: "Extract ONLY the character's LEFT arm and hand (viewer's right side) including its sleeve if fused, with rounded shoulder joint padding.",
+    }),
+    makeLayer({
+      id: "arm_r",
+      groupId: "group-body",
+      name: "角色右臂",
+      psdName: "Arm_R",
+      role: "arm",
+      side: "right",
+      depth: 0.65,
+      prompt: "Extract ONLY the character's RIGHT arm and hand (viewer's left side) including its sleeve if fused, with rounded shoulder joint padding.",
+    }),
+    makeLayer({
+      id: "leg_l",
+      groupId: "group-body",
+      name: "角色左腿",
+      psdName: "Leg_L",
+      role: "leg",
+      side: "left",
+      depth: 0.67,
+      prompt: "Extract ONLY the character's LEFT leg (viewer's right leg), extending slightly upward under the skirt hem.",
+    }),
+    makeLayer({
+      id: "leg_r",
+      groupId: "group-body",
+      name: "角色右腿",
+      psdName: "Leg_R",
+      role: "leg",
+      side: "right",
+      depth: 0.67,
+      prompt: "Extract ONLY the character's RIGHT leg (viewer's left leg), extending slightly upward under the skirt hem.",
+    }),
+    makeLayer({
+      id: "footwear_l",
+      groupId: "group-body",
+      name: "角色左鞋",
+      psdName: "Footwear_L",
+      role: "footwear",
+      side: "left",
+      depth: 0.63,
+      prompt: "Extract ONLY the character's LEFT shoe/boot (viewer's right foot).",
+    }),
+    makeLayer({
+      id: "footwear_r",
+      groupId: "group-body",
+      name: "角色右鞋",
+      psdName: "Footwear_R",
+      role: "footwear",
+      side: "right",
+      depth: 0.63,
+      prompt: "Extract ONLY the character's RIGHT shoe/boot (viewer's left foot).",
+    }),
+
+    // Back Hair
+    makeLayer({
+      id: "back_hair",
+      groupId: "group-back-hair",
+      name: "后发主体",
+      psdName: "Hair_Back",
+      role: "back_hair",
+      side: "center",
+      depth: 0.84,
+      prompt: "Extract ONLY the back hair mass behind the head, neck, and shoulders. Cleanly inpaint the hair region behind the neck and body while removing all front bangs, face, and clothing.",
+    }),
+  ];
+
+  return { groups, layers };
+}

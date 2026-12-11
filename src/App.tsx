@@ -1,714 +1,1389 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { FileOutput } from 'lucide-react';
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Download,
+  Settings,
+  Sparkles,
+  Play,
+  Square,
+  Loader2,
+  Layers,
+  Wand2,
+  FolderHeart,
+  MessageSquareText,
+  RotateCcw,
+} from "lucide-react";
 import type {
-  CanvasBackdrop,
-  CropRegion,
+  CopilotMessage,
+  CopilotStep,
+  GeneratedCandidate,
+  GenerateFormSnapshot,
   LayerGroup,
-  ParentAsset,
-  SplitEngineMode,
+  LibraryAsset,
   SplitLayer,
-  ViewMode,
-} from './types';
+  WorkshopSettings,
+} from "./types";
 import {
-  CANVAS_HEIGHT,
-  CANVAS_WIDTH,
-  INITIAL_LAYER_GROUPS,
-  INITIAL_PARENT_ASSETS,
-  INITIAL_SPLIT_LAYERS,
-  ORIGINAL_CHARACTER_URL,
-} from './data/live2dPresets';
+  createStandardTemplate,
+  defaultSemanticsForRole,
+  slugify,
+} from "./data/presets";
 import {
+  clearWorkspaceSnapshot,
+  loadDiskWorkshopSettings,
+  loadWorkshopSettings,
+  loadWorkspaceSnapshot,
+  resolveSplitProvidersPool,
+  saveWorkshopSettings,
+  saveWorkspaceSnapshot,
+  workshopTransport,
+  type HealthInfo,
+} from "./services/transport";
+import {
+  alignAndStripFiducialMarkers,
+  detectFakeCheckerboard,
+  loadImage,
   prepareSourceImageForApi,
-  renderLayerForExport,
-} from './utils/imageProcessing';
-import { decomposeGroupApi, extractSingleLayerApi } from './services/splitApi';
-import { LayerTreeSidebar } from './components/LayerTreeSidebar';
-import { CanvasStage } from './components/CanvasStage';
-import { InspectorPanel } from './components/InspectorPanel';
-import { ExportModal } from './components/ExportModal';
+  prepareSourceImageWithFiducials,
+  readFileAsDataUrl,
+  renderParentLayerAsSource,
+  splitPairedImageAtMidline,
+} from "./utils/imageProcessing";
+import { LayerTreeSidebar } from "./components/LayerTreeSidebar";
+import { CanvasStage } from "./components/CanvasStage";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { SettingsModal } from "./components/SettingsModal";
+import { ExportModal } from "./components/ExportModal";
+import { GenerateWorkspace } from "./components/GenerateWorkspace";
+import { AssetLibraryWorkspace } from "./components/AssetLibraryWorkspace";
+import { AtelierCopilotDrawer } from "./components/AtelierCopilotDrawer";
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('文件读取失败'));
-    reader.readAsDataURL(file);
+const INITIAL_GENERATE_FORM: GenerateFormSnapshot = {
+  kit: null,
+  enabledKitRefIds: [],
+  eyeStyleText: "",
+  hairColorText: "",
+  artStyleText: "",
+  bodyFrameText: "",
+  poseMode: "live2d_safe",
+  poseId: "natural_stand",
+  poseText:
+    "自然放松的正面全身站姿，头部微微侧倾约 6 度，重心略偏一侧呈轻盈站姿，双臂自然微离躯干垂落舒展，手指放松微曲，不遮挡胸口与躯干轮廓。",
+  hairstyleId: "__custom__",
+  hairstyleText: "",
+  outfitId: "__custom__",
+  outfitText: "",
+  bottomFootwearText: "",
+  enabledAccessoryIds: [],
+  rolledAccessoryText: "",
+  expressionText: "清澈温柔的浅笑，视线自然看向前方镜头，神态从容灵动。",
+  prompt: "",
+  manualFinalPrompt: null,
+  appendLive2dSpec: true,
+  aspectRatio: "2:3",
+  rollCount: 1,
+};
+
+export function App() {
+  const [settings, setSettings] = useState<WorkshopSettings>(() => loadWorkshopSettings());
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [activeTab, setActiveTab] = useState<"generate" | "split" | "library">("generate");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+
+  const [candidates, setCandidates] = useState<GeneratedCandidate[]>([]);
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [generateForm, setGenerateForm] = useState<GenerateFormSnapshot>(INITIAL_GENERATE_FORM);
+
+  const [libraryAssets, setLibraryAssets] = useState<LibraryAsset[]>([]);
+  const [attachedAssetIds, setAttachedAssetIds] = useState<string[]>([]);
+
+  const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
+    width: 1664,
+    height: 2496,
   });
-}
-
-export default function App() {
-  const [originalImageUrl, setOriginalImageUrl] = useState<string>(ORIGINAL_CHARACTER_URL);
-  const [parents, setParents] = useState<ParentAsset[]>(INITIAL_PARENT_ASSETS);
-  const [groups, setGroups] = useState<LayerGroup[]>(INITIAL_LAYER_GROUPS);
-  const [layers, setLayers] = useState<SplitLayer[]>(INITIAL_SPLIT_LAYERS);
-
-  // Default to selecting Head & Face group so user sees the 1:1 HD crop box immediately
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>('group-face');
+  const [groups, setGroups] = useState<LayerGroup[]>([]);
+  const [layers, setLayers] = useState<SplitLayer[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
-  const [soloLayerId, setSoloLayerId] = useState<string | null>(null);
 
-  const [viewMode, setViewMode] = useState<ViewMode>('composite');
-  const [backdrop, setBackdrop] = useState<CanvasBackdrop>('checker-dark');
-  const [showParentFallback, setShowParentFallback] = useState<boolean>(true);
+  const [copilotMessages, setCopilotMessages] = useState<CopilotMessage[]>([]);
+  const [planning, setPlanning] = useState(false);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState("");
+  const [batchConcurrency, setBatchConcurrency] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("atelier-batch-concurrency"));
+    return [1, 2, 4, 6, 8].includes(saved) ? saved : 4;
+  });
+  const [notice, setNotice] = useState<string | null>(null);
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
 
-  const [engineMode, setEngineMode] = useState<SplitEngineMode>('precise');
-  const [imageSize, setImageSize] = useState<'1K' | '2K'>('2K');
-  const [useReferenceImage, setUseReferenceImage] = useState<boolean>(true);
+  const cancelRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
 
-  const [isRunningBatch, setIsRunningBatch] = useState<boolean>(false);
-  const [batchProgressText, setBatchProgressText] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
-  const [exportOpen, setExportOpen] = useState<boolean>(false);
+  const [leftPaneWidth, setLeftPaneWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("atelier-split-left-width"));
+    return Number.isFinite(saved) && saved >= 220 && saved <= 520 ? saved : 290;
+  });
+  const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("atelier-split-right-width"));
+    return Number.isFinite(saved) && saved >= 240 && saved <= 540 ? saved : 310;
+  });
 
-  const abortRef = useRef<AbortController | null>(null);
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      setNotice((curr) => (curr === msg ? null : curr));
+    }, 4500);
+  };
 
-  const selectedGroup = useMemo(
-    () => groups.find((g) => g.id === selectedGroupId) ?? null,
-    [groups, selectedGroupId]
-  );
+  // Copilot workflow card helpers (Gemini-style collapsible thinking/step cards)
+  const startWorkflowCard = (title: string, initialText: string, steps?: CopilotStep[]): string => {
+    const id = `wf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setCopilotMessages((prev) => [
+      ...prev,
+      {
+        id,
+        role: "workflow",
+        title,
+        text: initialText,
+        status: "running",
+        startedAt: Date.now(),
+        steps: steps || [],
+        createdAt: Date.now(),
+      },
+    ]);
+    return id;
+  };
 
-  const selectedLayer = useMemo(
-    () => layers.find((l) => l.id === selectedLayerId) ?? null,
-    [layers, selectedLayerId]
-  );
+  const updateWorkflowCard = (
+    id: string,
+    updater: (prev: CopilotMessage) => CopilotMessage,
+  ) => {
+    setCopilotMessages((prev) => prev.map((m) => (m.id === id ? updater(m) : m)));
+  };
 
-  const showToast = useCallback((type: 'error' | 'info', message: string) => {
-    setToast({ type, message });
-  }, []);
+  // Hydrate settings, library, and full persisted workspace on boot
+  useEffect(() => {
+    workshopTransport.checkHealth().then((info) => setHealth(info));
 
-  const updateLayer = useCallback((layerId: string, patch: Partial<SplitLayer>) => {
-    setLayers((prev) => prev.map((l) => (l.id === layerId ? { ...l, ...patch } : l)));
-  }, []);
-
-  const handleSelectGroup = useCallback((groupId: string) => {
-    setSelectedGroupId(groupId);
-    setSelectedLayerId(null);
-    setGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, expanded: true } : g))
-    );
-  }, []);
-
-  const handleSelectLayer = useCallback(
-    (layerId: string) => {
-      const target = layers.find((l) => l.id === layerId);
-      setSelectedLayerId(layerId);
-      if (target) {
-        setSelectedGroupId(target.groupId);
+    loadDiskWorkshopSettings().then((diskSettings) => {
+      if (diskSettings) {
+        setSettings(diskSettings);
+      } else {
+        setSettings((curr) => {
+          if (curr.providers.some((p) => p.apiKey.trim())) {
+            saveWorkshopSettings(curr, true);
+          }
+          return curr;
+        });
       }
-    },
-    [layers]
-  );
+    });
 
-  const handleToggleGroupExpand = useCallback((groupId: string) => {
-    setGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, expanded: !g.expanded } : g))
+    workshopTransport.listLibraryAssets().then((items) => setLibraryAssets(items));
+
+    loadWorkspaceSnapshot()
+      .then((snap) => {
+        if (snap) {
+          setActiveTab(snap.activeTab || "generate");
+          setSourceImageUrl(snap.sourceImageUrl || null);
+          if (snap.canvasSize?.width && snap.canvasSize?.height) {
+            setCanvasSize(snap.canvasSize);
+          }
+          setGroups(Array.isArray(snap.groups) ? snap.groups : []);
+          setLayers(Array.isArray(snap.layers) ? snap.layers : []);
+          setSelectedLayerId(snap.selectedLayerId || null);
+          setCandidates(Array.isArray(snap.candidates) ? snap.candidates : []);
+          setSelectedCandidateId(snap.selectedCandidateId || null);
+          setAttachedAssetIds(Array.isArray(snap.attachedAssetIds) ? snap.attachedAssetIds : []);
+          if (snap.generateForm) {
+            setGenerateForm({ ...INITIAL_GENERATE_FORM, ...snap.generateForm });
+          }
+          setCopilotMessages(Array.isArray(snap.copilotMessages) ? snap.copilotMessages : []);
+        }
+      })
+      .finally(() => setWorkspaceHydrated(true));
+  }, []);
+
+  // Auto-persist workspace snapshot to local disk (debounced 450ms)
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      void saveWorkspaceSnapshot({
+        activeTab,
+        sourceImageUrl,
+        canvasSize,
+        groups,
+        layers,
+        selectedLayerId,
+        candidates,
+        selectedCandidateId,
+        attachedAssetIds,
+        generateForm,
+        copilotMessages,
+        savedAt: Date.now(),
+      });
+    }, 450);
+    return () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [
+    workspaceHydrated,
+    activeTab,
+    sourceImageUrl,
+    canvasSize,
+    groups,
+    layers,
+    selectedLayerId,
+    candidates,
+    selectedCandidateId,
+    attachedAssetIds,
+    generateForm,
+    copilotMessages,
+  ]);
+
+  const handleSettingsChange = (
+    updater: React.SetStateAction<WorkshopSettings>,
+    immediateDisk = false,
+  ) => {
+    setSettings((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      saveWorkshopSettings(next, immediateDisk);
+      return next;
+    });
+  };
+
+  const handleResetProject = async () => {
+    if (!window.confirm("确定清空当前项目画布、候选立绘与拆层记录？（接口配置与创意素材库不受影响）")) {
+      return;
+    }
+    setSourceImageUrl(null);
+    setGroups([]);
+    setLayers([]);
+    setSelectedLayerId(null);
+    setCandidates([]);
+    setSelectedCandidateId(null);
+    setCopilotMessages([]);
+    setGenerateForm(INITIAL_GENERATE_FORM);
+    await clearWorkspaceSnapshot();
+    showNotice("已重置当前工作区项目");
+  };
+
+  const startPaneResize = (side: "left" | "right", event: React.MouseEvent) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const initial = side === "left" ? leftPaneWidth : rightPaneWidth;
+    const onMove = (e: MouseEvent) => {
+      const delta = e.clientX - startX;
+      if (side === "left") {
+        const next = Math.max(220, Math.min(520, initial + delta));
+        setLeftPaneWidth(next);
+        localStorage.setItem("atelier-split-left-width", String(next));
+      } else {
+        const next = Math.max(240, Math.min(540, initial - delta));
+        setRightPaneWidth(next);
+        localStorage.setItem("atelier-split-right-width", String(next));
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleUploadSourceImage = async (file: File) => {
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      await applySourceDataUrl(dataUrl, false);
+    } catch (err) {
+      showNotice(`原图加载失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const applySourceDataUrl = async (dataUrl: string, autoPlan: boolean) => {
+    const img = await loadImage(dataUrl);
+    setSourceImageUrl(dataUrl);
+    setCanvasSize({
+      width: img.naturalWidth || 1664,
+      height: img.naturalHeight || 2496,
+    });
+    setActiveTab("split");
+    showNotice(`已载入立绘原图（${img.naturalWidth} × ${img.naturalHeight}）`);
+    if (autoPlan) {
+      await runPlanLayersForUrl(dataUrl);
+    }
+  };
+
+  const runPlanLayersForUrl = async (targetUrl: string) => {
+    setPlanning(true);
+    setCopilotOpen(true);
+    const started = Date.now();
+    const cardId = startWorkflowCard(
+      `AI 看图规划图层 · ${settings.plannerRoute.model}`,
+      "正在分析角色服装结构、发型层次与五官区域...",
+      [{ id: "s1", label: "读取立绘并调用视觉模型分析部件", status: "running" }],
     );
-  }, []);
+    try {
+      const prepared = await prepareSourceImageForApi(targetUrl, { maxEdge: 1280 });
+      const planned = await workshopTransport.planLayers(prepared, settings);
+      setGroups(planned.groups);
+      setLayers(planned.layers);
+      setSelectedLayerId(planned.layers[0]?.id ?? null);
+      const sec = Number(((Date.now() - started) / 1000).toFixed(1));
+      updateWorkflowCard(cardId, (m) => ({
+        ...m,
+        status: "done",
+        durationSec: sec,
+        text: `已按当前立绘自动规划 ${planned.groups.length} 个分组、${planned.layers.length} 个图层。`,
+        steps: [
+          { id: "s1", label: "视觉结构分析完成", status: "done", detail: `${sec}s` },
+          ...planned.groups.map((g) => ({
+            id: g.id,
+            label: g.name,
+            status: "done" as const,
+            detail: `${planned.layers.filter((l) => l.groupId === g.id).length} 层`,
+          })),
+        ],
+      }));
+      showNotice(`AI 已规划 ${planned.groups.length} 个分组、${planned.layers.length} 个图层`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      updateWorkflowCard(cardId, (m) => ({
+        ...m,
+        status: "error",
+        text: `图层规划失败：${msg}`,
+        steps: [{ id: "s1", label: "规划中断", status: "error", detail: msg }],
+      }));
+      showNotice(`AI 图层规划失败：${msg}`);
+    } finally {
+      setPlanning(false);
+    }
+  };
 
-  const handleToggleGroupVisible = useCallback((groupId: string) => {
-    setGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, visible: !g.visible } : g))
-    );
-  }, []);
+  const handlePlanLayers = async () => {
+    if (!sourceImageUrl) return;
+    await runPlanLayersForUrl(sourceImageUrl);
+  };
 
-  const handleToggleLayerVisible = useCallback((layerId: string) => {
-    setLayers((prev) =>
-      prev.map((l) => (l.id === layerId ? { ...l, visible: !l.visible } : l))
-    );
-  }, []);
+  const handleBatchImportPngs = async (files: FileList) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    try {
+      const groupId = groups[0]?.id || `group_imported_${Date.now()}`;
+      if (groups.length === 0) {
+        setGroups([
+          {
+            id: groupId,
+            name: "导入的分层 PNG",
+            psdFolderName: "01_Imported_Layers",
+            description: "批量导入的透明图层，可在右侧调整语义角色与骨骼绑定。",
+            visible: true,
+            expanded: true,
+          },
+        ]);
+      }
 
-  const handleToggleSoloLayer = useCallback((layerId: string) => {
-    setSoloLayerId((prev) => (prev === layerId ? null : layerId));
-  }, []);
+      const loaded = await Promise.all(
+        list.map(async (file, idx) => {
+          const dataUrl = await readFileAsDataUrl(file);
+          const stem = file.name.replace(/\.[^.]+$/, "");
+          const defaults = defaultSemanticsForRole("accessory", "center");
+          return {
+            id: slugify(`${stem}_${idx + 1}`, `layer_${Date.now()}_${idx}`),
+            groupId,
+            name: stem,
+            psdName: stem,
+            prompt: `Extract ONLY ${stem}.`,
+            status: "done" as const,
+            imageUrl: dataUrl,
+            visible: true,
+            opacity: 100,
+            removeWhiteBg: false,
+            matteThreshold: 22,
+            checkedForSplit: false,
+            role: "accessory" as const,
+            side: "center" as const,
+            bone: defaults.bone,
+            hitZone: defaults.hitZone,
+            depth: defaults.depth,
+            blendMode: "normal" as const,
+            deformer: defaults.deformer,
+            variantKind: "none" as const,
+          };
+        }),
+      );
 
-  const handleMoveLayerOrder = useCallback((layerId: string, direction: 'up' | 'down') => {
+      if (!sourceImageUrl && loaded[0]?.imageUrl) {
+        const img = await loadImage(loaded[0].imageUrl);
+        setCanvasSize({
+          width: img.naturalWidth || 1664,
+          height: img.naturalHeight || 2496,
+        });
+      }
+
+      setLayers((prev) => [...prev, ...loaded]);
+      setSelectedLayerId(loaded[0]?.id ?? null);
+      showNotice(`已批量导入 ${loaded.length} 张 PNG 图层`);
+    } catch (err) {
+      showNotice(`批量导入 PNG 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleLoadTemplate = () => {
+    const tpl = createStandardTemplate();
+    setGroups(tpl.groups);
+    setLayers(tpl.layers);
+    setSelectedLayerId(tpl.layers[0]?.id ?? null);
+    showNotice(`已载入标准基础模板（${tpl.layers.length} 个预设图层，可自由增删）`);
+  };
+
+  const handleAddGroup = () => {
+    const num = groups.length + 1;
+    const id = `group_custom_${Date.now()}`;
+    setGroups((prev) => [
+      ...prev,
+      {
+        id,
+        name: `自定义分组 ${num}`,
+        psdFolderName: `${String(num).padStart(2, "0")}_Custom`,
+        description: "",
+        visible: true,
+        expanded: true,
+      },
+    ]);
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    setGroups((prev) => prev.filter((g) => g.id !== groupId));
+    setLayers((prev) => prev.filter((l) => l.groupId !== groupId));
+    if (layers.find((l) => l.id === selectedLayerId)?.groupId === groupId) {
+      setSelectedLayerId(null);
+    }
+  };
+
+  const handleMoveGroup = (groupId: string, dir: -1 | 1) => {
+    setGroups((prev) => {
+      const idx = prev.findIndex((g) => g.id === groupId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const handleAddLayer = (groupId: string) => {
+    const defaults = defaultSemanticsForRole("accessory", "center");
+    const id = slugify(`part_${Date.now().toString(36)}`, "part");
+    setLayers((prev) => [
+      ...prev,
+      {
+        id,
+        groupId,
+        name: "新部件图层",
+        psdName: `Part_${layers.length + 1}`,
+        prompt: "Extract ONLY this specific accessory/garment part with clean edges.",
+        status: "pending",
+        imageUrl: null,
+        visible: true,
+        opacity: 100,
+        removeWhiteBg: true,
+        matteThreshold: 22,
+        checkedForSplit: true,
+        role: "accessory",
+        side: "center",
+        bone: defaults.bone,
+        hitZone: defaults.hitZone,
+        depth: defaults.depth,
+        blendMode: "normal",
+        deformer: defaults.deformer,
+        variantKind: "none",
+      },
+    ]);
+    setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, expanded: true } : g)));
+    setSelectedLayerId(id);
+  };
+
+  const handleUpdateLayer = (layerId: string, patch: Partial<SplitLayer>) => {
+    setLayers((prev) => prev.map((l) => (l.id === layerId ? { ...l, ...patch } : l)));
+  };
+
+  const handleDeleteLayer = (layerId: string) => {
+    setLayers((prev) => prev.filter((l) => l.id !== layerId));
+    if (selectedLayerId === layerId) setSelectedLayerId(null);
+  };
+
+  const handleMoveLayer = (layerId: string, dir: -1 | 1) => {
     setLayers((prev) => {
       const target = prev.find((l) => l.id === layerId);
       if (!target) return prev;
-      const groupIndices: number[] = [];
-      prev.forEach((l, idx) => {
-        if (l.groupId === target.groupId) groupIndices.push(idx);
-      });
-      const pos = groupIndices.findIndex((i) => prev[i].id === layerId);
-      const swapPos = direction === 'up' ? pos - 1 : pos + 1;
-      if (swapPos < 0 || swapPos >= groupIndices.length) return prev;
-      const next = [...prev];
-      const idxA = groupIndices[pos];
-      const idxB = groupIndices[swapPos];
-      [next[idxA], next[idxB]] = [next[idxB], next[idxA]];
-      return next;
+      const groupIndices = prev
+        .map((l, idx) => (l.groupId === target.groupId ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const pos = groupIndices.indexOf(prev.indexOf(target));
+      const nextPos = pos + dir;
+      if (pos < 0 || nextPos < 0 || nextPos >= groupIndices.length) return prev;
+      const copy = [...prev];
+      [copy[groupIndices[pos]], copy[groupIndices[nextPos]]] = [
+        copy[groupIndices[nextPos]],
+        copy[groupIndices[pos]],
+      ];
+      return copy;
     });
-  }, []);
+  };
 
-  const handleToggleLayerCheck = useCallback((layerId: string) => {
-    setLayers((prev) =>
-      prev.map((l) =>
-        l.id === layerId ? { ...l, checkedForSplit: !l.checkedForSplit } : l
-      )
-    );
-  }, []);
-
-  const handleCheckAllInGroup = useCallback(
-    (groupId: string, mode: 'all' | 'pending' | 'none') => {
-      setLayers((prev) =>
-        prev.map((l) => {
-          if (l.groupId !== groupId) return l;
-          if (mode === 'all') return { ...l, checkedForSplit: true };
-          if (mode === 'none') return { ...l, checkedForSplit: false };
-          return { ...l, checkedForSplit: l.status !== 'ready' || !l.imageUrl };
-        })
-      );
-    },
-    []
-  );
-
-  const handleUpdateGroupCrop = useCallback(
-    (groupId: string, useLocalCrop: boolean, cropRegion?: CropRegion) => {
-      setGroups((prev) =>
-        prev.map((g) =>
-          g.id === groupId
-            ? {
-                ...g,
-                useLocalCrop,
-                cropRegion: cropRegion ?? g.cropRegion,
-                aspectRatio: useLocalCrop ? '1:1' : '2:3',
-              }
-            : g
-        )
-      );
-      setLayers((prev) =>
-        prev.map((l) =>
-          l.groupId === groupId
-            ? {
-                ...l,
-                cropRegion: useLocalCrop ? cropRegion : undefined,
-              }
-            : l
-        )
-      );
-    },
-    []
-  );
-
-  const handleAddCustomLayer = useCallback(
-    (groupId: string, name: string, psdName: string, prompt: string) => {
-      const group = groups.find((g) => g.id === groupId);
-      if (!group) return;
-      const newLayer: SplitLayer = {
-        id: `custom-${Date.now()}`,
-        groupId,
-        name,
-        psdName,
-        parentAssetId: group.parentAssetId,
-        prompt,
-        status: 'pending',
-        imageUrl: null,
-        cropRegion: group.useLocalCrop ? group.cropRegion : undefined,
-        visible: true,
-        opacity: 100,
+  const handleUploadLayerImage = async (layerId: string, file: File) => {
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      handleUpdateLayer(layerId, {
+        imageUrl: dataUrl,
+        status: "done",
+        errorMessage: undefined,
         removeWhiteBg: false,
-        matteThreshold: 20,
-        checkedForSplit: true,
-        hint: '自定义',
-      };
-      setLayers((prev) => [...prev, newLayer]);
-      setSelectedLayerId(newLayer.id);
-      setSelectedGroupId(groupId);
-    },
-    [groups]
-  );
-
-  const handleQuickAddLayer = useCallback(
-    (groupId: string) => {
-      handleSelectGroup(groupId);
-    },
-    [handleSelectGroup]
-  );
-
-  const handleDeleteLayer = useCallback(
-    (layerId: string) => {
-      setLayers((prev) => prev.filter((l) => l.id !== layerId));
-      if (selectedLayerId === layerId) setSelectedLayerId(null);
-      if (soloLayerId === layerId) setSoloLayerId(null);
-    },
-    [selectedLayerId, soloLayerId]
-  );
-
-  const handleReplaceParentAsset = useCallback(async (parentId: string, file: File) => {
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setParents((prev) =>
-        prev.map((p) => (p.id === parentId ? { ...p, imageUrl: dataUrl } : p))
-      );
-      showToast('info', `已更新父层素材：${file.name}`);
-    } catch {
-      showToast('error', '父层图片读取失败');
-    }
-  }, [showToast]);
-
-  const handleReplaceOriginalImage = useCallback(async (file: File) => {
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setOriginalImageUrl(dataUrl);
-      showToast('info', `已替换原始立绘参考：${file.name}`);
-    } catch {
-      showToast('error', '原图读取失败');
-    }
-  }, [showToast]);
-
-  const handleUploadLayerPng = useCallback(
-    async (layerId: string, file: File) => {
-      try {
-        const dataUrl = await readFileAsDataUrl(file);
-        updateLayer(layerId, {
-          imageUrl: dataUrl,
-          status: 'ready',
-          errorMessage: undefined,
-        });
-        showToast('info', `已手动导入图层图像：${file.name}`);
-      } catch {
-        showToast('error', '本地 PNG 读取失败');
-      }
-    },
-    [updateLayer, showToast]
-  );
-
-  const handleDownloadLayerPng = useCallback(
-    async (layerId: string) => {
-      const layer = layers.find((l) => l.id === layerId);
-      if (!layer?.imageUrl) return;
-      try {
-        const { canvas } = await renderLayerForExport({
-          src: layer.imageUrl,
-          canvasWidth: CANVAS_WIDTH,
-          canvasHeight: CANVAS_HEIGHT,
-          cropRegion: layer.cropRegion,
-          removeWhiteBg: layer.removeWhiteBg,
-          matteThreshold: layer.matteThreshold,
-          fullCanvas: true,
-        });
-        const blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve, 'image/png')
-        );
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${layer.psdName || layer.name}.png`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-      } catch (err: unknown) {
-        showToast('error', err instanceof Error ? err.message : '单层 PNG 导出失败');
-      }
-    },
-    [layers, showToast]
-  );
-
-  // Core single-layer Nano Banana 3 extraction runner
-  const runSingleExtraction = useCallback(
-    async (layer: SplitLayer, group: LayerGroup, signal?: AbortSignal) => {
-      const parent = parents.find((p) => p.id === layer.parentAssetId);
-      if (!parent) {
-        updateLayer(layer.id, {
-          status: 'error',
-          errorMessage: '未找到对应的父层素材',
-        });
-        return;
-      }
-
-      const cropRegion = group.useLocalCrop ? group.cropRegion : layer.cropRegion;
-      const isCroppedFace = Boolean(cropRegion);
-      const aspectRatio: '1:1' | '2:3' = isCroppedFace ? '1:1' : '2:3';
-
-      updateLayer(layer.id, { status: 'generating', errorMessage: undefined });
-
-      try {
-        const sourceImage = await prepareSourceImageForApi(parent.imageUrl, {
-          cropRegion,
-          maxEdge: isCroppedFace ? 1024 : 1536,
-        });
-
-        let referenceImage: string | undefined;
-        if (useReferenceImage && originalImageUrl) {
-          referenceImage = await prepareSourceImageForApi(originalImageUrl, {
-            cropRegion,
-            maxEdge: isCroppedFace ? 1024 : 1280,
-          });
-        }
-
-        const imageDataUrl = await extractSingleLayerApi(
-          {
-            sourceImage,
-            referenceImage,
-            layerName: `${layer.name} (${layer.psdName})`,
-            instruction: layer.prompt,
-            aspectRatio,
-            imageSize,
-            isCroppedFace,
-          },
-          signal
-        );
-
-        updateLayer(layer.id, {
-          status: 'ready',
-          imageUrl: imageDataUrl,
-          cropRegion,
-          errorMessage: undefined,
-          visible: true,
-        });
-      } catch (err: unknown) {
-        if (signal?.aborted) {
-          updateLayer(layer.id, { status: layer.imageUrl ? 'ready' : 'pending' });
-          return;
-        }
-        const msg = err instanceof Error ? err.message : '拆分失败';
-        updateLayer(layer.id, {
-          status: 'error',
-          errorMessage: msg,
-        });
-        showToast('error', `${layer.name}：${msg}`);
-      }
-    },
-    [parents, originalImageUrl, useReferenceImage, imageSize, updateLayer, showToast]
-  );
-
-  const handleExtractSingleLayer = useCallback(
-    async (layerId: string) => {
-      const layer = layers.find((l) => l.id === layerId);
-      if (!layer) return;
-      const group = groups.find((g) => g.id === layer.groupId);
-      if (!group) return;
-      setToast(null);
-      await runSingleExtraction(layer, group);
-    },
-    [layers, groups, runSingleExtraction]
-  );
-
-  // Split all checked layers in a single group (supports Precise sequential or Batch 2-6 multi-layer)
-  const runGroupSplit = useCallback(
-    async (groupId: string, onlyPending = false, externalController?: AbortController) => {
-      const group = groups.find((g) => g.id === groupId);
-      if (!group) return;
-
-      const targetLayers = layers.filter((l) => {
-        if (l.groupId !== groupId) return false;
-        if (onlyPending) return l.status !== 'ready' || !l.imageUrl;
-        return l.checkedForSplit;
       });
-      if (targetLayers.length === 0) return;
-
-      const controller = externalController ?? new AbortController();
-      if (!externalController) {
-        abortRef.current = controller;
-        setIsRunningBatch(true);
-        setToast(null);
-      }
-
-      try {
-        const parent = parents.find((p) => p.id === group.parentAssetId);
-        if (!parent) throw new Error('未找到此分组关联的父层图片');
-
-        const cropRegion = group.useLocalCrop ? group.cropRegion : undefined;
-        const isCroppedFace = Boolean(cropRegion);
-        const aspectRatio: '1:1' | '2:3' = isCroppedFace ? '1:1' : '2:3';
-
-        if (engineMode === 'batch' && targetLayers.length >= 2) {
-          // Chunk into groups of up to 6 layers for Nano Banana 3 native raster decomposition
-          const sourceImage = await prepareSourceImageForApi(parent.imageUrl, {
-            cropRegion,
-            maxEdge: isCroppedFace ? 1024 : 1536,
-          });
-          const referenceImage =
-            useReferenceImage && originalImageUrl
-              ? await prepareSourceImageForApi(originalImageUrl, {
-                  cropRegion,
-                  maxEdge: isCroppedFace ? 1024 : 1280,
-                })
-              : undefined;
-
-          // Reverse to bottom-to-top so Layer 0 is deepest base/inpainted layer
-          const bottomToTop = [...targetLayers].reverse();
-
-          for (let start = 0; start < bottomToTop.length; start += 6) {
-            if (controller.signal.aborted) break;
-            const chunk = bottomToTop.slice(start, start + 6);
-
-            if (chunk.length === 1) {
-              setBatchProgressText(`${group.name} · 正在拆分 ${chunk[0].name}...`);
-              await runSingleExtraction(chunk[0], group, controller.signal);
-              continue;
-            }
-
-            chunk.forEach((l) =>
-              updateLayer(l.id, { status: 'generating', errorMessage: undefined })
-            );
-            setBatchProgressText(
-              `${group.name} · 批量拆解 ${chunk.length} 个图层 (${start + 1}–${start + chunk.length}/${bottomToTop.length})...`
-            );
-
-            try {
-              const results = await decomposeGroupApi(
-                {
-                  sourceImage,
-                  referenceImage,
-                  layers: chunk.map((l) => ({
-                    id: l.id,
-                    name: `${l.name} (${l.psdName})`,
-                    instruction: l.prompt,
-                  })),
-                  aspectRatio,
-                  imageSize,
-                  isCroppedFace,
-                },
-                controller.signal
-              );
-
-              for (const item of results) {
-                if (item.imageDataUrl) {
-                  updateLayer(item.id, {
-                    status: 'ready',
-                    imageUrl: item.imageDataUrl,
-                    cropRegion,
-                    errorMessage: undefined,
-                    visible: true,
-                  });
-                } else {
-                  updateLayer(item.id, {
-                    status: 'error',
-                    errorMessage: '批量输出未包含此层，请单层重绘',
-                  });
-                }
-              }
-            } catch (err: unknown) {
-              if (controller.signal.aborted) {
-                chunk.forEach((l) =>
-                  updateLayer(l.id, { status: l.imageUrl ? 'ready' : 'pending' })
-                );
-                break;
-              }
-              const msg = err instanceof Error ? err.message : '批量拆分失败';
-              chunk.forEach((l) =>
-                updateLayer(l.id, { status: 'error', errorMessage: msg })
-              );
-              showToast('error', `${group.name}：${msg}`);
-            }
-          }
-        } else {
-          // Precision per-layer transparent extraction
-          for (let i = 0; i < targetLayers.length; i++) {
-            if (controller.signal.aborted) break;
-            const layer = targetLayers[i];
-            setBatchProgressText(
-              `${group.name} (${i + 1}/${targetLayers.length}) · ${layer.name}`
-            );
-            await runSingleExtraction(layer, group, controller.signal);
-          }
-        }
-      } finally {
-        if (!externalController) {
-          setIsRunningBatch(false);
-          setBatchProgressText(null);
-          abortRef.current = null;
-        }
-      }
-    },
-    [
-      groups,
-      layers,
-      parents,
-      engineMode,
-      imageSize,
-      useReferenceImage,
-      originalImageUrl,
-      runSingleExtraction,
-      updateLayer,
-      showToast,
-    ]
-  );
-
-  const handleSplitAllPending = useCallback(async () => {
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setIsRunningBatch(true);
-    setToast(null);
-    try {
-      for (const group of groups) {
-        if (controller.signal.aborted) break;
-        const hasPending = layers.some(
-          (l) => l.groupId === group.id && (l.status !== 'ready' || !l.imageUrl)
-        );
-        if (!hasPending) continue;
-        await runGroupSplit(group.id, true, controller);
-      }
-      if (!controller.signal.aborted) {
-        showToast('info', '全部待拆分组已执行完成，请在画布检视或导出 PSD。');
-      }
-    } finally {
-      setIsRunningBatch(false);
-      setBatchProgressText(null);
-      abortRef.current = null;
+      showNotice(`已导入本地 PNG 到图层「${layers.find((l) => l.id === layerId)?.name ?? layerId}」`);
+    } catch (err) {
+      showNotice(`图层导入失败：${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [groups, layers, runGroupSplit, showToast]);
+  };
 
-  const handleStopBatch = useCallback(() => {
-    abortRef.current?.abort();
-    setIsRunningBatch(false);
-    setBatchProgressText(null);
-    showToast('info', '已停止拆分队列，已完成图层均已保留。');
-  }, [showToast]);
+  const resolveSourceUrlForLayer = async (layer: SplitLayer): Promise<string> => {
+    if (layer.sourceLayerId) {
+      const parent = layers.find((l) => l.id === layer.sourceLayerId && l.imageUrl);
+      if (parent?.imageUrl) {
+        return renderParentLayerAsSource({
+          parentImageUrl: parent.imageUrl,
+          canvasWidth: canvasSize.width,
+          canvasHeight: canvasSize.height,
+          parentCropRegion: parent.useLocalCrop ? parent.cropRegion : undefined,
+          removeWhiteBg: parent.removeWhiteBg,
+          matteThreshold: parent.matteThreshold,
+        });
+      }
+    }
+    return sourceImageUrl!;
+  };
+
+  const runFiducialExtraction = async (options: {
+    baseSourceUrl: string;
+    layerName: string;
+    instruction: string;
+    useLocalCrop: boolean;
+    cropRegion?: SplitLayer["cropRegion"];
+    aspectRatio?: string;
+    providerSlot: number;
+  }) => {
+    const prepared = await prepareSourceImageWithFiducials(options.baseSourceUrl, {
+      cropRegion: options.useLocalCrop ? options.cropRegion : undefined,
+      maxEdge: options.useLocalCrop ? 1024 : 1536,
+    });
+
+    let bestAligned: Awaited<ReturnType<typeof alignAndStripFiducialMarkers>> | null = null;
+    let autoMatteRecommended = !settings.transparentBg;
+    let forceWhiteFallback = false;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const useTransparent = forceWhiteFallback ? false : settings.transparentBg;
+      const result = await workshopTransport.extractLayer(
+        {
+          sourceImage: prepared.dataUrl,
+          layerName: options.layerName,
+          instruction:
+            attempt === 0
+              ? options.instruction
+              : `${options.instruction}\nIMPORTANT: Keep all 4 neon corner calibration squares intact in the 4 corners, do NOT zoom or crop, and NEVER paint a fake gray-and-white checkerboard background.`,
+          aspectRatio: options.aspectRatio || (options.useLocalCrop ? "1:1" : "2:3"),
+          imageSize: settings.imageSize,
+          isCroppedFace: options.useLocalCrop,
+          useFiducialMarkers: true,
+          transparentBgOverride: useTransparent,
+        },
+        settings,
+        options.providerSlot + attempt,
+      );
+
+      if (useTransparent) {
+        const chk = await detectFakeCheckerboard(result.imageDataUrl);
+        if (chk.isFakeCheckerboard) {
+          forceWhiteFallback = true;
+          continue;
+        }
+      }
+
+      const aligned = await alignAndStripFiducialMarkers(result.imageDataUrl, prepared.geometry);
+      autoMatteRecommended = forceWhiteFallback ? true : result.autoMatteRecommended;
+      if (!bestAligned || aligned.detectedCount > bestAligned.detectedCount) {
+        bestAligned = aligned;
+      }
+      if (aligned.detectedCount >= 2) break;
+    }
+
+    if (!bestAligned) {
+      throw new Error("拆层未返回有效图像");
+    }
+    return {
+      aligned: bestAligned,
+      autoMatteRecommended,
+      usedWhiteFallback: forceWhiteFallback,
+    };
+  };
+
+  const extractLayerById = async (
+    layerId: string,
+    standalone = false,
+    providerSlot = 0,
+  ): Promise<void> => {
+    const layer = layers.find((l) => l.id === layerId);
+    if (!layer || !sourceImageUrl) return;
+
+    const started = Date.now();
+    handleUpdateLayer(layerId, { status: "splitting", errorMessage: undefined });
+    let cardId: string | null = null;
+    if (standalone) {
+      setCopilotOpen(true);
+      cardId = startWorkflowCard(
+        `提取单层 · ${layer.name}`,
+        `调用 ${settings.splitRoute.model} 进行部件分离与遮挡补全...`,
+        [{ id: layer.id, label: layer.name, status: "running" }],
+      );
+    }
+    try {
+      const effectiveSource = await resolveSourceUrlForLayer(layer);
+      const { aligned, autoMatteRecommended, usedWhiteFallback } = await runFiducialExtraction({
+        baseSourceUrl: effectiveSource,
+        layerName: layer.name,
+        instruction: layer.prompt,
+        useLocalCrop: Boolean(layer.useLocalCrop),
+        cropRegion: layer.cropRegion,
+        aspectRatio: layer.aspectRatio,
+        providerSlot,
+      });
+
+      handleUpdateLayer(layerId, {
+        imageUrl: aligned.alignedDataUrl,
+        status: "done",
+        errorMessage: undefined,
+        removeWhiteBg: autoMatteRecommended,
+      });
+      const sec = Number(((Date.now() - started) / 1000).toFixed(1));
+      const fallbackNote = usedWhiteFallback ? " · 已拦截伪棋盘格并改用纯白抠底" : "";
+      if (cardId) {
+        updateWorkflowCard(cardId, (m) => ({
+          ...m,
+          status: "done",
+          durationSec: sec,
+          text: `已完成「${layer.name}」提取（${sec}s · ${aligned.summary}${fallbackNote}）。`,
+          steps: [
+            {
+              id: layer.id,
+              label: layer.name,
+              status: "done",
+              detail: `${sec}s · ${aligned.summary}${fallbackNote}`,
+            },
+          ],
+        }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      handleUpdateLayer(layerId, { status: "error", errorMessage: msg });
+      if (cardId) {
+        updateWorkflowCard(cardId, (m) => ({
+          ...m,
+          status: "error",
+          text: `提取失败：${msg}`,
+          steps: [{ id: layer.id, label: layer.name, status: "error", detail: msg }],
+        }));
+      }
+      throw err;
+    }
+  };
+
+  const extractPairedLayersById = async (layerId: string): Promise<void> => {
+    const layer = layers.find((l) => l.id === layerId);
+    if (!layer || !sourceImageUrl) return;
+    const oppositeSide =
+      layer.side === "left" ? "right" : layer.side === "right" ? "left" : null;
+    if (!oppositeSide) return;
+    const sibling =
+      layers.find(
+        (l) =>
+          l.id !== layer.id &&
+          l.role === layer.role &&
+          l.side === oppositeSide &&
+          l.groupId === layer.groupId,
+      ) || layers.find((l) => l.id !== layer.id && l.role === layer.role && l.side === oppositeSide);
+    if (!sibling) return;
+
+    const leftCharLayer = layer.side === "left" ? layer : sibling;
+    const rightCharLayer = layer.side === "right" ? layer : sibling;
+    const started = Date.now();
+
+    handleUpdateLayer(leftCharLayer.id, { status: "splitting", errorMessage: undefined });
+    handleUpdateLayer(rightCharLayer.id, { status: "splitting", errorMessage: undefined });
+    setCopilotOpen(true);
+    const cardId = startWorkflowCard(
+      `成对提取 + 中线切分 · ${leftCharLayer.name} + ${rightCharLayer.name}`,
+      `一次成对提取左右对称部件并自动沿中线低谷切分...`,
+      [{ id: "pair", label: `${leftCharLayer.name} + ${rightCharLayer.name}`, status: "running" }],
+    );
+
+    try {
+      const effectiveSource = await resolveSourceUrlForLayer(layer);
+      const buildPairedPrompt = (): string => {
+        const pairTitle = `${leftCharLayer.name} AND ${rightCharLayer.name}`;
+        switch (layer.role) {
+          case "eyelash":
+            return [
+              `Extract BOTH the LEFT and RIGHT complete upper and lower eyelashes AND thin upper eyelid creases TOGETHER (${pairTitle}) in one single image.`,
+              "Keep BOTH eyes' full upper lash arches, outer lash flicks, and delicate lower lash lines in their exact original pixel positions, line thickness, and color.",
+              "If bangs overlap part of an upper eyelash, reconstruct the continuous smooth eyelash curve cleanly underneath.",
+              "STRICTLY ERASE the colored irises, pupils, eye whites/sclera, specular highlights, eyebrows, skin, blush, nose, mouth, and ALL hair. Keep ONLY BOTH complete eyelashes + the 4 neon corner calibration squares.",
+            ].join("\n");
+          case "iris":
+            return [
+              `Extract BOTH the LEFT and RIGHT colored irises and dark pupils TOGETHER (${pairTitle}) in one single image.`,
+              "Keep BOTH irises in their exact original pixel positions, size, oval shape, gradient color, and shading (gently completing the very top iris curve behind the upper eyelash if occluded).",
+              "STRICTLY ERASE eyelashes, eyelid lines, eye whites/sclera, eyebrows, skin, blush, nose, mouth, and ALL hair. Keep ONLY BOTH irises + the 4 neon corner calibration squares.",
+            ].join("\n");
+          case "eyewhite":
+            return [
+              `Extract BOTH the LEFT and RIGHT sclera / eye-white almond shapes TOGETHER (${pairTitle}) in one single image.`,
+              "Fill both eye sockets cleanly with matching soft white sclera and subtle top lid shadow behind where the irises sit, keeping exact original pixel positions and shapes.",
+              "STRICTLY ERASE eyelashes, irises, pupils, highlights, eyebrows, skin, blush, nose, mouth, and ALL hair. Keep ONLY BOTH eye whites + the 4 neon corner calibration squares.",
+            ].join("\n");
+          case "iris_highlight":
+            return [
+              `Extract ONLY BOTH the LEFT and RIGHT bright white specular eye catchlights / highlights inside the two eyes TOGETHER (${pairTitle}) in one single image.`,
+              "Keep BOTH eyes' catchlight dots and tiny lower rim reflections in their exact original pixel positions.",
+              "STRICTLY ERASE the irises, pupils, sclera, eyelashes, eyebrows, skin, hair, and everything else. Keep ONLY BOTH eyes' specular highlights + the 4 neon corner calibration squares.",
+            ].join("\n");
+          case "eyebrow":
+            return [
+              `Extract BOTH the LEFT and RIGHT eyebrows TOGETHER (${pairTitle}) in one single image.`,
+              "Keep BOTH thin anime eyebrow arcs in their exact original pixel positions, tilt, and color, smoothly completing any tiny segment occluded by front bangs.",
+              "STRICTLY ERASE ALL hair/bangs, eyelashes, eyes, skin, blush, nose, mouth, and everything else. Keep ONLY BOTH eyebrows + the 4 neon corner calibration squares.",
+            ].join("\n");
+          case "leg":
+            return [
+              `Extract BOTH the LEFT and RIGHT legs TOGETHER (${pairTitle}) in one single image, from the upper thighs under the skirt hem down to the ankles/feet (cleanly reconstructing the thigh tops occluded by the skirt).`,
+              "Keep BOTH legs in their exact original pixel positions, pose, crossed overlap, and shading.",
+              "STRICTLY ERASE the skirt, belt, shoes/footwear, hands, torso, hair, and everything else. Keep ONLY BOTH legs + the 4 neon corner calibration squares.",
+            ].join("\n");
+          case "footwear":
+            return [
+              `Extract BOTH the LEFT and RIGHT shoes/footwear TOGETHER (${pairTitle}) in one single image.`,
+              "Keep BOTH shoes in their exact original pixel positions, buckles, and shading.",
+              "STRICTLY ERASE the legs/tights above the shoe openings, skirt, and everything else. Keep ONLY BOTH shoes + the 4 neon corner calibration squares.",
+            ].join("\n");
+          default:
+            return [
+              `Extract BOTH the LEFT and RIGHT "${layer.role}" parts TOGETHER in one single image (${pairTitle}) so both sides keep 100% matching scale, height, perspective, and style in their exact original pixel positions.`,
+              "Do NOT erase either the left or right side of this pair — BOTH sides must be completely preserved.",
+              "STRICTLY ERASE all unrelated body parts, hair, clothes, and background. Keep ONLY this symmetric pair + the 4 neon corner calibration squares.",
+            ].join("\n");
+        }
+      };
+      const pairedInstruction = buildPairedPrompt();
+
+      const { aligned, autoMatteRecommended, usedWhiteFallback } = await runFiducialExtraction({
+        baseSourceUrl: effectiveSource,
+        layerName: `${leftCharLayer.name}与${rightCharLayer.name}（成对）`,
+        instruction: pairedInstruction,
+        useLocalCrop: Boolean(layer.useLocalCrop),
+        cropRegion: layer.cropRegion,
+        aspectRatio: layer.aspectRatio,
+        providerSlot: 0,
+      });
+
+      const split = await splitPairedImageAtMidline(aligned.alignedDataUrl);
+      // Remember character-perspective chirality:
+      // viewer-LEFT half = character's RIGHT side (`rightCharLayer`)
+      // viewer-RIGHT half = character's LEFT side (`leftCharLayer`)
+      handleUpdateLayer(rightCharLayer.id, {
+        imageUrl: split.viewerLeftDataUrl,
+        status: "done",
+        errorMessage: undefined,
+        removeWhiteBg: autoMatteRecommended,
+        useLocalCrop: layer.useLocalCrop,
+        cropRegion: layer.cropRegion,
+      });
+      handleUpdateLayer(leftCharLayer.id, {
+        imageUrl: split.viewerRightDataUrl,
+        status: "done",
+        errorMessage: undefined,
+        removeWhiteBg: autoMatteRecommended,
+        useLocalCrop: layer.useLocalCrop,
+        cropRegion: layer.cropRegion,
+      });
+
+      const sec = Number(((Date.now() - started) / 1000).toFixed(1));
+      const fallbackNote = usedWhiteFallback ? " · 已拦截伪棋盘格改用纯白抠底" : "";
+      const summary = `已完成成对提取并沿 x=${Math.round(split.splitXNorm * 100)}% 中线切分（${sec}s · ${aligned.summary}${fallbackNote}）。`;
+      updateWorkflowCard(cardId, (m) => ({
+        ...m,
+        status: "done",
+        durationSec: sec,
+        text: summary,
+        steps: [
+          {
+            id: "pair",
+            label: `${leftCharLayer.name} + ${rightCharLayer.name}`,
+            status: "done",
+            detail: `${sec}s · 中线 ${Math.round(split.splitXNorm * 100)}% · ${aligned.summary}`,
+          },
+        ],
+      }));
+      showNotice(`成对提取并切分完成：${leftCharLayer.name} & ${rightCharLayer.name}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      handleUpdateLayer(leftCharLayer.id, { status: "error", errorMessage: msg });
+      handleUpdateLayer(rightCharLayer.id, { status: "error", errorMessage: msg });
+      updateWorkflowCard(cardId, (m) => ({
+        ...m,
+        status: "error",
+        text: `成对提取失败：${msg}`,
+        steps: [{ id: "pair", label: "成对提取失败", status: "error", detail: msg }],
+      }));
+      showNotice(`成对提取失败：${msg}`);
+    }
+  };
+
+  const runBatchLayers = async (targetLayers: SplitLayer[]) => {
+    if (!sourceImageUrl || targetLayers.length === 0) return;
+    cancelRef.current = false;
+    setBatchRunning(true);
+    setCopilotOpen(true);
+    const started = Date.now();
+    const workersCount = Math.max(1, Math.min(batchConcurrency, targetLayers.length));
+    const poolSize = resolveSplitProvidersPool(settings).length;
+    const cardId = startWorkflowCard(
+      `批量拆层 · 共 ${targetLayers.length} 层（${workersCount} 路并发${poolSize > 1 ? ` · ${poolSize} 账号轮询` : ""}）`,
+      `模型：${settings.splitRoute.model}`,
+      [],
+    );
+
+    let nextIndex = 0;
+    let finished = 0;
+    let succeeded = 0;
+    const stepById = new Map<string, CopilotStep>();
+    const activeNames = new Set<string>();
+
+    const syncCard = () => {
+      const steps = targetLayers
+        .map((l) => stepById.get(l.id))
+        .filter((s): s is CopilotStep => Boolean(s));
+      const runningPreview = Array.from(activeNames).slice(0, 2).join("、");
+      setBatchProgress(`${finished}/${targetLayers.length} (${workersCount}路)`);
+      updateWorkflowCard(cardId, (m) => ({
+        ...m,
+        text:
+          activeNames.size > 0
+            ? `已完成 ${finished}/${targetLayers.length} · 并行拆分中（${activeNames.size} 路）：${runningPreview}${activeNames.size > 2 ? " 等" : ""}`
+            : `已完成 ${finished}/${targetLayers.length}`,
+        steps,
+      }));
+    };
+
+    const worker = async () => {
+      while (!cancelRef.current) {
+        const idx = nextIndex++;
+        if (idx >= targetLayers.length) break;
+        const layer = targetLayers[idx];
+        const layerStart = Date.now();
+        activeNames.add(layer.name);
+        stepById.set(layer.id, {
+          id: layer.id,
+          label: `(${idx + 1}/${targetLayers.length}) ${layer.name}`,
+          status: "running",
+        });
+        syncCard();
+
+        try {
+          await extractLayerById(layer.id, false, idx);
+          succeeded += 1;
+          stepById.set(layer.id, {
+            id: layer.id,
+            label: `(${idx + 1}/${targetLayers.length}) ${layer.name}`,
+            status: "done",
+            detail: `${((Date.now() - layerStart) / 1000).toFixed(1)}s`,
+          });
+        } catch (err) {
+          stepById.set(layer.id, {
+            id: layer.id,
+            label: `(${idx + 1}/${targetLayers.length}) ${layer.name}`,
+            status: "error",
+            detail: err instanceof Error ? err.message.slice(0, 60) : "失败",
+          });
+        } finally {
+          activeNames.delete(layer.name);
+          finished += 1;
+          syncCard();
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workersCount }, () => worker()));
+
+    setBatchRunning(false);
+    setBatchProgress("");
+    const totalSec = Number(((Date.now() - started) / 1000).toFixed(1));
+    const finalSteps = targetLayers
+      .map((l) => stepById.get(l.id))
+      .filter((s): s is CopilotStep => Boolean(s));
+    const summary = cancelRef.current
+      ? `已手动停止（成功 ${succeeded}/${targetLayers.length} 层，${totalSec}s）`
+      : `批量拆层结束（成功 ${succeeded}/${targetLayers.length} 层，${workersCount} 路并发共 ${totalSec}s）`;
+    updateWorkflowCard(cardId, (m) => ({
+      ...m,
+      status: succeeded > 0 ? "done" : "error",
+      durationSec: totalSec,
+      text: summary,
+      steps: finalSteps,
+    }));
+    showNotice(summary);
+  };
+
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? null;
+  const selectedCandidate =
+    candidates.find((c) => c.id === selectedCandidateId) || candidates[0] || null;
+  const checkedPendingCount = layers.filter((l) => l.checkedForSplit && !l.imageUrl).length;
+  const hasRunningWorkflow =
+    planning || batchRunning || copilotMessages.some((m) => m.status === "running");
+
+  const copilotTarget =
+    activeTab === "generate"
+      ? {
+          label: selectedCandidate ? `候选立绘 (${selectedCandidate.aspectRatio})` : "当前候选立绘",
+          imageUrl: selectedCandidate?.imageDataUrl || null,
+          scope: "illustration" as const,
+          useSplitRoute: false,
+        }
+      : {
+          label: selectedLayer?.imageUrl ? `图层 · ${selectedLayer.name}` : "当前立绘原图",
+          imageUrl: selectedLayer?.imageUrl || sourceImageUrl,
+          scope: selectedLayer?.imageUrl ? ("layer" as const) : ("illustration" as const),
+          useSplitRoute: Boolean(selectedLayer?.imageUrl),
+        };
+
+  const identityFaceRefs = generateForm.kit
+    ? generateForm.kit.references
+        .filter((r) => r.role === "identity_face")
+        .map((r) => ({
+          dataUrl: r.dataUrl,
+          label: r.label,
+          role: r.role,
+          instruction: r.instruction,
+        }))
+    : [];
 
   return (
-    <div className="w-screen h-screen bg-[#111215] text-[#ECEEF2] flex flex-col overflow-hidden">
-      {/* Top Bar Contract: strict single-row, 3 zones separated by gap-8 */}
-      <header className="h-13 shrink-0 px-5 bg-[#17191E] border-b border-[#262932] flex items-center justify-between gap-8">
-        {/* Zone 1: Single text wordmark */}
-        <div className="text-[15px] font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-          Live2D 拆层工坊
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#EFE7D8] text-[#2A2233]">
+      {/* Grimoire Atelier Header */}
+      <header className="h-13 shrink-0 px-4 flex items-center justify-between gap-3 border-b border-[#C4A265]/55 parchment-surface shadow-[0_1px_0_rgba(255,253,246,0.75)]">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-xl bg-[#2A2233] border border-[#C4A265]/65 flex items-center justify-center shadow-sm">
+            <Sparkles className="w-4 h-4 text-[#C4A265]" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-bold font-grimoire tracking-wide">魔导工坊</h1>
+              <span className="text-[10px] tracking-[0.2em] uppercase text-[#9C7A3F] font-semibold">
+                GRIMOIRE ATELIER
+              </span>
+            </div>
+            <div className="text-[10px] text-[#6C5F58]">
+              独立跨平台立绘创作、Live2D 拆层与伊蕾娜装扮包工坊（已开启本地持久化）
+            </div>
+          </div>
         </div>
 
-        {/* Zone 2: Clean single-line view tabs */}
-        <nav className="flex items-center gap-6 text-[13px] font-medium">
-          {([
-            ['composite', '合成视图'],
-            ['compare', '原图对比'],
-            ['grid', '拆分网格'],
-            ['alpha', '透明通道'],
-          ] as const).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setViewMode(key)}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                viewMode === key
-                  ? 'text-white border-[#3B82F6]'
-                  : 'text-[#8B93A7] border-transparent hover:text-[#DCE0EA]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+        {/* Center: Clean 3-Stage Switcher */}
+        <div className="flex items-center gap-1 rounded-xl border border-[#C4A265]/45 bg-[#EFE7D8]/80 p-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("generate")}
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition-all ${
+              activeTab === "generate"
+                ? "bg-[#2A2233] text-[#F5F0E8] shadow-sm"
+                : "text-[#5C4E46] hover:text-[#2A2233]"
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5 text-[#C4A265]" />
+            1 · 立绘生图
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("split")}
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition-all ${
+              activeTab === "split"
+                ? "bg-[#2A2233] text-[#F5F0E8] shadow-sm"
+                : "text-[#5C4E46] hover:text-[#2A2233]"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 text-[#C4A265]" />
+            2 · 拆层与绑定
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("library")}
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition-all ${
+              activeTab === "library"
+                ? "bg-[#2A2233] text-[#F5F0E8] shadow-sm"
+                : "text-[#5C4E46] hover:text-[#2A2233]"
+            }`}
+          >
+            <FolderHeart className="w-3.5 h-3.5 text-[#C4A265]" />
+            3 · 创意素材库
+            {libraryAssets.length > 0 && (
+              <span className="ml-0.5 text-[10px] opacity-80">({libraryAssets.length})</span>
+            )}
+          </button>
+        </div>
 
-        {/* Zone 3: Single primary CTA */}
-        <div className="flex items-center shrink-0">
+        {/* Right Controls */}
+        <div className="flex items-center gap-1.5">
+          {activeTab === "split" &&
+            (batchRunning ? (
+              <div className="flex items-center gap-2 rounded-xl border border-[#C4A265]/55 bg-[#FBF8F2] px-2.5 py-1.5 text-xs">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#9C7A3F]" />
+                <span className="text-[#4B3F46] max-w-[130px] truncate">{batchProgress}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelRef.current = true;
+                  }}
+                  className="flex items-center gap-1 rounded-lg bg-[#9A3342]/12 text-[#9A3342] px-2 py-0.5 text-[11px] font-semibold hover:bg-[#9A3342]/20"
+                >
+                  <Square className="w-3 h-3" />
+                  停止
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <select
+                  value={batchConcurrency}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setBatchConcurrency(n);
+                    localStorage.setItem("atelier-batch-concurrency", String(n));
+                  }}
+                  title="批量拆层并发数"
+                  className="rounded-xl border border-[#C4A265]/45 bg-[#FBF8F2] px-1.5 py-1.5 text-[11px] font-semibold text-[#5C4E46]"
+                >
+                  <option value={1}>1路</option>
+                  <option value={2}>2路</option>
+                  <option value={4}>4路</option>
+                  <option value={6}>6路</option>
+                  <option value={8}>8路</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={!sourceImageUrl || checkedPendingCount === 0}
+                  onClick={() =>
+                    void runBatchLayers(layers.filter((l) => l.checkedForSplit && !l.imageUrl))
+                  }
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#C4A265]/55 bg-[#FBF8F2] px-2.5 py-1.5 text-xs font-semibold hover:bg-[#EFE7D8] disabled:opacity-40"
+                >
+                  <Play className="w-3.5 h-3.5 text-[#9C7A3F]" />
+                  批量拆层 ({checkedPendingCount})
+                </button>
+              </div>
+            ))}
+
+          {/* Unified Gemini-style Copilot & Workflow Toggle */}
+          <button
+            type="button"
+            onClick={() => setCopilotOpen((v) => !v)}
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all ${
+              copilotOpen
+                ? "border-[#9C7A3F] bg-[#2A2233] text-[#F5E6C8]"
+                : hasRunningWorkflow
+                  ? "border-[#C4A265] bg-[#C4A265]/22 text-[#4B3512]"
+                  : "border-[#C4A265]/55 bg-[#FBF8F2] text-[#2A2233] hover:bg-[#EFE7D8]"
+            }`}
+            title="展开/收起 Gemini 风格流程进展与对话微调助手"
+          >
+            {hasRunningWorkflow ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C4A265]" />
+            ) : (
+              <MessageSquareText className="w-3.5 h-3.5 text-[#C4A265]" />
+            )}
+            魔导助手
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-[#C4A265]/50 bg-[#FBF8F2] px-2.5 py-1.5 text-xs font-semibold hover:bg-[#EFE7D8]"
+          >
+            <Settings className="w-3.5 h-3.5 text-[#9C7A3F]" />
+            回路
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleResetProject()}
+            title="新建空白项目（清空当前画布与候选图，不影响密钥与素材库）"
+            className="p-1.5 rounded-xl border border-[#C4A265]/45 bg-[#FBF8F2] text-[#6C5F58] hover:text-[#9A3342] hover:bg-[#EFE7D8]"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
           <button
             type="button"
             onClick={() => setExportOpen(true)}
-            className="px-4 py-1.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            disabled={layers.every((l) => !l.imageUrl)}
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#2A2233] text-[#F5F0E8] px-3 py-1.5 text-xs font-semibold hover:bg-[#3B3048] disabled:opacity-45 shadow-sm"
           >
-            <FileOutput className="w-3.5 h-3.5" />
-            导出 PSD
+            <Download className="w-3.5 h-3.5 text-[#C4A265]" />
+            导出
           </button>
         </div>
       </header>
 
-      {/* Subtle dismissible toast if an error/message occurs */}
-      {toast && (
-        <div
-          className={`px-5 py-2 text-xs flex items-center justify-between border-b ${
-            toast.type === 'error'
-              ? 'bg-[#29171B] border-[#66222B] text-[#FCA5A5]'
-              : 'bg-[#131F33] border-[#243B64] text-[#93C5FD]'
-          }`}
-        >
-          <span className="truncate">{toast.message}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="ml-4 text-current opacity-80 hover:opacity-100 whitespace-nowrap"
-          >
-            关闭
-          </button>
+      {/* Main Content Row: Active Stage + Docked Gemini-style Copilot Drawer */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {activeTab === "generate" ? (
+          <GenerateWorkspace
+            settings={settings}
+            formState={generateForm}
+            onFormChange={setGenerateForm}
+            candidates={candidates}
+            selectedCandidateId={selectedCandidateId}
+            onSelectCandidate={setSelectedCandidateId}
+            libraryAssets={libraryAssets}
+            attachedAssetIds={attachedAssetIds}
+            onAddCandidate={(c) => {
+              setCandidates((prev) => [c, ...prev]);
+              setSelectedCandidateId(c.id);
+            }}
+            onDeleteCandidate={(id) =>
+              setCandidates((prev) => prev.filter((item) => item.id !== id))
+            }
+            onUseAsSource={(dataUrl, autoPlan) => void applySourceDataUrl(dataUrl, autoPlan)}
+            onToggleAttachAsset={(id) =>
+              setAttachedAssetIds((prev) =>
+                prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+              )
+            }
+            onOpenLibrary={() => setActiveTab("library")}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenCopilot={() => setCopilotOpen(true)}
+            onStartWorkflow={startWorkflowCard}
+            onUpdateWorkflow={updateWorkflowCard}
+          />
+        ) : activeTab === "library" ? (
+          <AssetLibraryWorkspace
+            settings={settings}
+            assets={libraryAssets}
+            attachedAssetIds={attachedAssetIds}
+            characterContextHint={
+              generateForm.kit
+                ? `${generateForm.kit.display_name}：${generateForm.kit.identity.prompt_zh.slice(0, 260)}`
+                : undefined
+            }
+            onAssetCreated={(asset) => setLibraryAssets((prev) => [asset, ...prev])}
+            onAssetDeleted={(id) => {
+              setLibraryAssets((prev) => prev.filter((a) => a.id !== id));
+              setAttachedAssetIds((prev) => prev.filter((x) => x !== id));
+            }}
+            onToggleAttachAsset={(id) =>
+              setAttachedAssetIds((prev) =>
+                prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+              )
+            }
+            onJumpToGenerate={() => setActiveTab("generate")}
+            onNotify={showNotice}
+          />
+        ) : (
+          <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
+            <LayerTreeSidebar
+              width={leftPaneWidth}
+              sourceImageUrl={sourceImageUrl}
+              groups={groups}
+              layers={layers}
+              selectedLayerId={selectedLayerId}
+              planning={planning}
+              busy={batchRunning}
+              onUploadSourceImage={(f) => void handleUploadSourceImage(f)}
+              onBatchImportPngs={(files) => void handleBatchImportPngs(files)}
+              onPlanLayers={() => void handlePlanLayers()}
+              onLoadTemplate={handleLoadTemplate}
+              onAddGroup={handleAddGroup}
+              onDeleteGroup={handleDeleteGroup}
+              onMoveGroup={handleMoveGroup}
+              onToggleGroupExpand={(gid) =>
+                setGroups((prev) =>
+                  prev.map((g) => (g.id === gid ? { ...g, expanded: !g.expanded } : g)),
+                )
+              }
+              onExpandAllGroups={(expanded) =>
+                setGroups((prev) => prev.map((g) => ({ ...g, expanded })))
+              }
+              onToggleGroupVisible={(gid) =>
+                setGroups((prev) =>
+                  prev.map((g) => (g.id === gid ? { ...g, visible: !g.visible } : g)),
+                )
+              }
+              onAddLayer={handleAddLayer}
+              onSelectLayer={setSelectedLayerId}
+              onToggleLayerVisible={(lid) =>
+                setLayers((prev) =>
+                  prev.map((l) => (l.id === lid ? { ...l, visible: !l.visible } : l)),
+                )
+              }
+              onToggleLayerChecked={(lid) =>
+                setLayers((prev) =>
+                  prev.map((l) =>
+                    l.id === lid ? { ...l, checkedForSplit: !l.checkedForSplit } : l,
+                  ),
+                )
+              }
+              onDeleteLayer={handleDeleteLayer}
+              onMoveLayer={handleMoveLayer}
+              onUploadLayerImage={(lid, f) => void handleUploadLayerImage(lid, f)}
+              onSplitGroup={(gid) =>
+                void runBatchLayers(
+                  layers.filter((l) => l.groupId === gid && l.checkedForSplit),
+                )
+              }
+            />
+
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="左右拖动调整图层栏宽度（双击复位）"
+              onMouseDown={(e) => startPaneResize("left", e)}
+              onDoubleClick={() => {
+                setLeftPaneWidth(290);
+                localStorage.setItem("atelier-split-left-width", "290");
+              }}
+              className="w-1.5 shrink-0 cursor-col-resize bg-[#241E2B]/15 hover:bg-[#C4A265]/65 active:bg-[#C4A265] transition-colors"
+            />
+
+            <CanvasStage
+              sourceImageUrl={sourceImageUrl}
+              canvasWidth={canvasSize.width}
+              canvasHeight={canvasSize.height}
+              groups={groups}
+              layers={layers}
+              selectedLayerId={selectedLayerId}
+              onSelectLayer={setSelectedLayerId}
+              onUploadSourceImage={(f) => void handleUploadSourceImage(f)}
+              onOpenGenerator={() => setActiveTab("generate")}
+            />
+
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="左右拖动调整属性栏宽度（双击复位）"
+              onMouseDown={(e) => startPaneResize("right", e)}
+              onDoubleClick={() => {
+                setRightPaneWidth(310);
+                localStorage.setItem("atelier-split-right-width", "310");
+              }}
+              className="w-1.5 shrink-0 cursor-col-resize bg-[#241E2B]/15 hover:bg-[#C4A265]/65 active:bg-[#C4A265] transition-colors"
+            />
+
+            <InspectorPanel
+              width={rightPaneWidth}
+              layer={selectedLayer}
+              allLayers={layers}
+              hasSourceImage={Boolean(sourceImageUrl)}
+              busy={batchRunning}
+              onUpdateLayer={handleUpdateLayer}
+              onExtractSingle={(lid) => {
+                void extractLayerById(lid, true)
+                  .then(() => showNotice("图层提取完成"))
+                  .catch((err) =>
+                    showNotice(`提取失败：${err instanceof Error ? err.message : String(err)}`),
+                  );
+              }}
+              onExtractPaired={(lid) => void extractPairedLayersById(lid)}
+              onUploadLayerImage={(lid, f) => void handleUploadLayerImage(lid, f)}
+              onClearLayerImage={(lid) =>
+                handleUpdateLayer(lid, { imageUrl: null, status: "pending", errorMessage: undefined })
+              }
+            />
+          </div>
+        )}
+
+        {/* Unified Docked Gemini-Style Copilot & Workflow Drawer */}
+        <AtelierCopilotDrawer
+          open={copilotOpen}
+          messages={copilotMessages}
+          targetLabel={copilotTarget.label}
+          targetImageUrl={copilotTarget.imageUrl}
+          targetScope={copilotTarget.scope}
+          useSplitRoute={copilotTarget.useSplitRoute}
+          identityReferences={identityFaceRefs}
+          settings={settings}
+          onAppendMessage={(m) => setCopilotMessages((prev) => [...prev, m])}
+          onClearMessages={() => setCopilotMessages([])}
+          onApplyRefinedImage={(imgUrl, autoMatte) => {
+            if (activeTab === "generate") {
+              const refined: GeneratedCandidate = {
+                id: `ref_${Date.now().toString(36)}`,
+                imageDataUrl: imgUrl,
+                prompt: selectedCandidate?.prompt || "",
+                aspectRatio: selectedCandidate?.aspectRatio || generateForm.aspectRatio,
+                createdAt: Date.now(),
+              };
+              setCandidates((prev) => [refined, ...prev]);
+              setSelectedCandidateId(refined.id);
+              showNotice("已将微调版本设为当前预览立绘");
+            } else if (selectedLayer?.imageUrl) {
+              handleUpdateLayer(selectedLayer.id, {
+                imageUrl: imgUrl,
+                status: "done",
+                removeWhiteBg: autoMatte,
+              });
+              showNotice(`已将微调结果应用到图层「${selectedLayer.name}」`);
+            } else {
+              void applySourceDataUrl(imgUrl, false);
+              showNotice("已将微调结果更新为当前立绘原图");
+            }
+          }}
+          onClose={() => setCopilotOpen(false)}
+        />
+      </div>
+
+      {/* Floating Toast */}
+      {notice && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#C4A265]/65 bg-[#2A2233]/95 text-[#F5F0E8] px-4 py-2 text-xs shadow-xl">
+          {notice}
         </div>
       )}
 
-      {/* Main 3-pane Studio Workbench */}
-      <main className="flex-1 min-h-0 flex overflow-hidden">
-        <LayerTreeSidebar
-          groups={groups}
-          layers={layers}
-          parents={parents}
-          originalImageUrl={originalImageUrl}
-          selectedGroupId={selectedGroupId}
-          selectedLayerId={selectedLayerId}
-          soloLayerId={soloLayerId}
-          showParentFallback={showParentFallback}
-          onToggleParentFallback={() => setShowParentFallback((v) => !v)}
-          onSelectGroup={handleSelectGroup}
-          onSelectLayer={handleSelectLayer}
-          onToggleGroupExpand={handleToggleGroupExpand}
-          onToggleGroupVisible={handleToggleGroupVisible}
-          onToggleLayerVisible={handleToggleLayerVisible}
-          onToggleSoloLayer={handleToggleSoloLayer}
-          onMoveLayerOrder={handleMoveLayerOrder}
-          onReplaceParentAsset={handleReplaceParentAsset}
-          onReplaceOriginalImage={handleReplaceOriginalImage}
-          onQuickAddLayer={handleQuickAddLayer}
-        />
-
-        <CanvasStage
-          canvasWidth={CANVAS_WIDTH}
-          canvasHeight={CANVAS_HEIGHT}
-          originalImageUrl={originalImageUrl}
-          groups={groups}
-          layers={layers}
-          parents={parents}
-          selectedGroupId={selectedGroupId}
-          selectedLayerId={selectedLayerId}
-          soloLayerId={soloLayerId}
-          showParentFallback={showParentFallback}
-          viewMode={viewMode}
-          backdrop={backdrop}
-          onBackdropChange={setBackdrop}
-          onSelectLayer={handleSelectLayer}
-          onToggleLayerVisible={handleToggleLayerVisible}
-          onRegenerateLayer={handleExtractSingleLayer}
-          onDownloadLayerPng={handleDownloadLayerPng}
-          onClearSolo={() => setSoloLayerId(null)}
-        />
-
-        <InspectorPanel
-          selectedGroup={selectedGroup}
-          selectedLayer={selectedLayer}
-          groups={groups}
-          layers={layers}
-          parents={parents}
-          engineMode={engineMode}
-          imageSize={imageSize}
-          useReferenceImage={useReferenceImage}
-          isRunningBatch={isRunningBatch}
-          batchProgressText={batchProgressText}
-          onEngineModeChange={setEngineMode}
-          onImageSizeChange={setImageSize}
-          onUseReferenceChange={setUseReferenceImage}
-          onSplitGroup={(groupId) => runGroupSplit(groupId, false)}
-          onSplitAllPending={handleSplitAllPending}
-          onStopBatch={handleStopBatch}
-          onExtractSingleLayer={handleExtractSingleLayer}
-          onToggleLayerCheck={handleToggleLayerCheck}
-          onCheckAllInGroup={handleCheckAllInGroup}
-          onUpdateLayer={updateLayer}
-          onDeleteLayer={handleDeleteLayer}
-          onAddCustomLayer={handleAddCustomLayer}
-          onUpdateGroupCrop={handleUpdateGroupCrop}
-          onUploadLayerPng={handleUploadLayerPng}
-          onDownloadLayerPng={handleDownloadLayerPng}
-          onReplaceParentAsset={handleReplaceParentAsset}
-        />
-      </main>
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        health={health}
+        onClose={() => {
+          saveWorkshopSettings(settings, true);
+          setSettingsOpen(false);
+        }}
+        onChange={handleSettingsChange}
+      />
 
       <ExportModal
         open={exportOpen}
-        onClose={() => setExportOpen(false)}
         groups={groups}
         layers={layers}
-        parents={parents}
-        originalImageUrl={originalImageUrl}
-        canvasWidth={CANVAS_WIDTH}
-        canvasHeight={CANVAS_HEIGHT}
+        sourceImageUrl={sourceImageUrl || ""}
+        canvasWidth={canvasSize.width}
+        canvasHeight={canvasSize.height}
+        onClose={() => setExportOpen(false)}
+        onNotify={showNotice}
       />
     </div>
   );
 }
+
+export default App;

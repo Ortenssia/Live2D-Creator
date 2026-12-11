@@ -1,72 +1,73 @@
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
-  body {
-    font-family: var(--font-sans);
-    overflow: hidden;
-  }
+:root {
+  --atelier-parchment: #f5f0e8;
+  --atelier-parchment-deep: #ebe2d2;
+  --atelier-card: #fbf8f2;
+  --atelier-ink: #2a2233;
+  --atelier-ink-muted: #6c5f58;
+  --atelier-gold: #c4a265;
+  --atelier-gold-deep: #9c7a3f;
+  --atelier-obsidian: #1d1922;
+  --atelier-obsidian-soft: #282230;
+  --atelier-crimson: #9a3342;
+  --atelier-sage: #4a6b44;
 }
 
-.font-mono-tabular {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+.font-grimoire {
+  font-family: "Cormorant Garamond", "Georgia", "Songti SC", "SimSun", serif;
 }
 
-/* Studio transparency checkerboard */
-.checkerboard-dark {
-  background-color: #191b20;
+.parchment-surface {
+  background:
+    radial-gradient(circle at 12% 10%, rgba(255, 253, 246, 0.72), transparent 45%),
+    linear-gradient(180deg, #f6f1e9 0%, #efe7d8 100%);
+}
+
+.checker-dark {
+  background-color: #1f1b24;
   background-image:
-    linear-gradient(45deg, #23262e 25%, transparent 25%),
-    linear-gradient(-45deg, #23262e 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #23262e 75%),
-    linear-gradient(-45deg, transparent 75%, #23262e 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    linear-gradient(45deg, #2a2531 25%, transparent 25%),
+    linear-gradient(-45deg, #2a2531 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2a2531 75%),
+    linear-gradient(-45deg, transparent 75%, #2a2531 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
 
-.checkerboard-light {
-  background-color: #e5e7eb;
+.checker-light {
+  background-color: #e4e1dc;
   background-image:
-    linear-gradient(45deg, #f3f4f6 25%, transparent 25%),
-    linear-gradient(-45deg, #f3f4f6 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #f3f4f6 75%),
-    linear-gradient(-45deg, transparent 75%, #f3f4f6 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    linear-gradient(45deg, #f3f1ed 25%, transparent 25%),
+    linear-gradient(-45deg, #f3f1ed 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #f3f1ed 75%),
+    linear-gradient(-45deg, transparent 75%, #f3f1ed 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
 
-.checkerboard-sm {
-  background-color: #191b20;
-  background-image:
-    linear-gradient(45deg, #252932 25%, transparent 25%),
-    linear-gradient(-45deg, #252932 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #252932 75%),
-    linear-gradient(-45deg, transparent 75%, #252932 75%);
-  background-size: 10px 10px;
-  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
-}
-
-/* Subtle dark studio scrollbars */
-::-webkit-scrollbar {
+.atelier-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-::-webkit-scrollbar-track {
+
+.atelier-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
-::-webkit-scrollbar-thumb {
-  background: #2c303a;
-  border-radius: 3px;
+
+.atelier-scroll::-webkit-scrollbar-thumb {
+  background: rgba(156, 122, 63, 0.32);
+  border-radius: 999px;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #3d4352;
+
+.atelier-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(156, 122, 63, 0.55);
 }

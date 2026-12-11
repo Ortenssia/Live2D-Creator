@@ -1,463 +1,425 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useRef } from "react";
 import {
   ChevronDown,
   ChevronRight,
   Eye,
   EyeOff,
-  Folder,
-  FolderOpen,
-  Image as ImageIcon,
+  FolderPlus,
+  ImagePlus,
   Layers,
   Loader2,
   Plus,
+  Sparkles,
+  Trash2,
   Upload,
-  AlertCircle,
-  Check,
-  Crosshair,
+  Wand2,
   ArrowUp,
   ArrowDown,
-} from 'lucide-react';
-import type { LayerGroup, ParentAsset, SplitLayer } from '../types';
+  CheckCircle2,
+  AlertCircle,
+} from "lucide-react";
+import type { LayerGroup, SplitLayer } from "../types";
 
 interface LayerTreeSidebarProps {
+  width?: number;
+  sourceImageUrl: string | null;
   groups: LayerGroup[];
   layers: SplitLayer[];
-  parents: ParentAsset[];
-  originalImageUrl: string;
-  selectedGroupId: string | null;
   selectedLayerId: string | null;
-  soloLayerId: string | null;
-  showParentFallback: boolean;
-  onToggleParentFallback: () => void;
-  onSelectGroup: (groupId: string) => void;
-  onSelectLayer: (layerId: string) => void;
+  planning: boolean;
+  busy: boolean;
+  onUploadSourceImage: (file: File) => void;
+  onBatchImportPngs: (files: FileList) => void;
+  onPlanLayers: () => void;
+  onLoadTemplate: () => void;
+  onAddGroup: () => void;
+  onDeleteGroup: (groupId: string) => void;
+  onMoveGroup: (groupId: string, dir: -1 | 1) => void;
   onToggleGroupExpand: (groupId: string) => void;
+  onExpandAllGroups?: (expanded: boolean) => void;
   onToggleGroupVisible: (groupId: string) => void;
+  onAddLayer: (groupId: string) => void;
+  onSelectLayer: (layerId: string) => void;
   onToggleLayerVisible: (layerId: string) => void;
-  onToggleSoloLayer: (layerId: string) => void;
-  onMoveLayerOrder: (layerId: string, direction: 'up' | 'down') => void;
-  onReplaceParentAsset: (parentId: string, file: File) => void;
-  onReplaceOriginalImage: (file: File) => void;
-  onQuickAddLayer: (groupId: string) => void;
+  onToggleLayerChecked: (layerId: string) => void;
+  onDeleteLayer: (layerId: string) => void;
+  onMoveLayer: (layerId: string, dir: -1 | 1) => void;
+  onUploadLayerImage: (layerId: string, file: File) => void;
+  onSplitGroup: (groupId: string) => void;
 }
 
 export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
+  width = 300,
+  sourceImageUrl,
   groups,
   layers,
-  parents,
-  originalImageUrl,
-  selectedGroupId,
   selectedLayerId,
-  soloLayerId,
-  showParentFallback,
-  onToggleParentFallback,
-  onSelectGroup,
-  onSelectLayer,
+  planning,
+  busy,
+  onUploadSourceImage,
+  onBatchImportPngs,
+  onPlanLayers,
+  onLoadTemplate,
+  onAddGroup,
+  onDeleteGroup,
+  onMoveGroup,
   onToggleGroupExpand,
+  onExpandAllGroups,
   onToggleGroupVisible,
+  onAddLayer,
+  onSelectLayer,
   onToggleLayerVisible,
-  onToggleSoloLayer,
-  onMoveLayerOrder,
-  onReplaceParentAsset,
-  onReplaceOriginalImage,
-  onQuickAddLayer,
+  onToggleLayerChecked,
+  onDeleteLayer,
+  onMoveLayer,
+  onUploadLayerImage,
+  onSplitGroup,
 }) => {
-  const [filter, setFilter] = useState<'all' | 'ready' | 'pending'>('all');
-  const [parentsOpen, setParentsOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [pendingUploadTarget, setPendingUploadTarget] = useState<string | null>(null);
-
-  const stats = useMemo(() => {
-    const total = layers.length;
-    const ready = layers.filter((l) => l.status === 'ready' && l.imageUrl).length;
-    const generating = layers.filter((l) => l.status === 'generating').length;
-    return { total, ready, generating };
-  }, [layers]);
-
-  const handleUploadTrigger = (targetId: string) => {
-    setPendingUploadTarget(targetId);
-    fileInputRef.current?.click();
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !pendingUploadTarget) return;
-    if (pendingUploadTarget === '__original__') {
-      onReplaceOriginalImage(file);
-    } else {
-      onReplaceParentAsset(pendingUploadTarget, file);
-    }
-    e.target.value = '';
-    setPendingUploadTarget(null);
-  };
+  const sourceInputRef = useRef<HTMLInputElement | null>(null);
+  const batchPngInputRef = useRef<HTMLInputElement | null>(null);
+  const doneCount = layers.filter((l) => Boolean(l.imageUrl)).length;
 
   return (
-    <aside className="w-[236px] xl:w-[276px] shrink-0 h-full bg-[#17191E] border-r border-[#262932] flex flex-col select-none">
-      {/* Hidden upload input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        className="hidden"
-        onChange={handleFileChange}
-      />
+    <aside
+      style={{ width }}
+      className="shrink-0 h-full min-h-0 flex flex-col border-r border-[#C4A265]/45 parchment-surface text-[#2A2233]"
+    >
+      {/* Source illustration & planning controls */}
+      <div className="p-3 border-b border-[#C4A265]/35 flex flex-col gap-2 bg-[#FBF8F2]/65">
+        <input
+          ref={sourceInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) onUploadSourceImage(f);
+          }}
+          className="hidden"
+        />
+        <input
+          ref={batchPngInputRef}
+          type="file"
+          multiple
+          accept="image/png,image/webp"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onBatchImportPngs(e.target.files);
+            }
+            e.target.value = "";
+          }}
+          className="hidden"
+        />
 
-      {/* Header & progress summary */}
-      <div className="px-4 pt-3.5 pb-3 border-b border-[#262932] space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-[#ECEEF2]">
-            <Layers className="w-4 h-4 text-[#8B93A7]" />
-            <span>Live2D 图层树</span>
-          </div>
-          <span className="text-xs font-mono-tabular text-[#8B93A7]">
-            {stats.ready} / {stats.total} 层
-          </span>
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => sourceInputRef.current?.click()}
+            className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-[#C4A265]/55 bg-[#FBF8F2] px-2.5 py-2 text-xs font-semibold hover:bg-[#EFE7D8] transition-colors"
+          >
+            <ImagePlus className="w-3.5 h-3.5 text-[#9C7A3F]" />
+            {sourceImageUrl ? "更换原图" : "上传立绘原图"}
+          </button>
+          <button
+            type="button"
+            onClick={() => batchPngInputRef.current?.click()}
+            disabled={busy}
+            title="一次多选导入多张已拆好的透明 PNG 到图层树"
+            className="flex items-center justify-center gap-1 rounded-xl border border-[#C4A265]/50 bg-[#FBF8F2] px-2.5 py-2 text-[11px] font-semibold hover:bg-[#EFE7D8]"
+          >
+            <Upload className="w-3.5 h-3.5 text-[#9C7A3F]" />
+            批量 PNG
+          </button>
         </div>
 
-        {/* Clean thin progress bar */}
-        <div className="h-1.5 w-full bg-[#242731] rounded-full overflow-hidden">
-          <div
-            className="h-full bg-[#3B82F6] transition-all duration-300"
-            style={{ width: `${stats.total > 0 ? (stats.ready / stats.total) * 100 : 0}%` }}
-          />
-        </div>
-
-        {/* Filter segmented control */}
-        <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#111215] rounded-md border border-[#262932]">
-          {([
-            ['all', '全部'],
-            ['ready', '已生成'],
-            ['pending', '待拆分'],
-          ] as const).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilter(key)}
-              className={`py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                filter === key
-                  ? 'bg-[#252935] text-white'
-                  : 'text-[#8B93A7] hover:text-[#D5D9E2]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* Parent fallback preview toggle */}
-        <label className="flex items-center justify-between text-xs text-[#9BA3B5] cursor-pointer pt-0.5">
-          <span>未拆分组显示父层预览</span>
-          <input
-            type="checkbox"
-            checked={showParentFallback}
-            onChange={onToggleParentFallback}
-            className="accent-[#3B82F6] w-3.5 h-3.5 rounded cursor-pointer"
-          />
-        </label>
-      </div>
-
-      {/* Layer Tree list */}
-      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
-        {groups.map((group) => {
-          const allGroupLayers = layers.filter((l) => l.groupId === group.id);
-          const readyCount = allGroupLayers.filter((l) => l.status === 'ready' && l.imageUrl).length;
-          const generatingCount = allGroupLayers.filter((l) => l.status === 'generating').length;
-
-          const visibleGroupLayers = allGroupLayers.filter((l) => {
-            if (filter === 'ready') return l.status === 'ready' && Boolean(l.imageUrl);
-            if (filter === 'pending') return l.status !== 'ready' || !l.imageUrl;
-            return true;
-          });
-
-          if (filter !== 'all' && visibleGroupLayers.length === 0) {
-            return null;
-          }
-
-          const isGroupSelected = selectedGroupId === group.id && !selectedLayerId;
-
-          return (
-            <div key={group.id} className="space-y-0.5">
-              {/* Group row */}
-              <div
-                onClick={() => onSelectGroup(group.id)}
-                className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-md cursor-pointer transition-colors ${
-                  isGroupSelected
-                    ? 'bg-[#24324B] text-white'
-                    : 'text-[#D5D9E2] hover:bg-[#20232C]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleGroupExpand(group.id);
-                  }}
-                  className="p-0.5 text-[#7E869A] hover:text-white shrink-0"
-                  aria-label="展开或折叠分组"
-                >
-                  {group.expanded ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {group.expanded ? (
-                  <FolderOpen className="w-3.5 h-3.5 text-[#7AA6F8] shrink-0" />
-                ) : (
-                  <Folder className="w-3.5 h-3.5 text-[#7E869A] shrink-0" />
-                )}
-
-                <span className="text-[11px] font-mono-tabular text-[#7E869A] shrink-0">
-                  {group.orderLabel}
-                </span>
-
-                <span className="text-xs font-medium truncate flex-1">{group.name}</span>
-
-                {generatingCount > 0 ? (
-                  <Loader2 className="w-3.5 h-3.5 text-[#60A5FA] animate-spin shrink-0" />
-                ) : (
-                  <span
-                    className={`text-[11px] font-mono-tabular shrink-0 ${
-                      readyCount === allGroupLayers.length && allGroupLayers.length > 0
-                        ? 'text-[#34D399]'
-                        : 'text-[#7E869A]'
-                    }`}
-                  >
-                    {readyCount}/{allGroupLayers.length}
-                  </span>
-                )}
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuickAddLayer(group.id);
-                  }}
-                  title="在此分组新增子图层"
-                  className="opacity-0 group-hover:opacity-100 p-0.5 text-[#8B93A7] hover:text-white transition-opacity shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleGroupVisible(group.id);
-                  }}
-                  title={group.visible ? '隐藏分组' : '显示分组'}
-                  className={`p-0.5 transition-colors shrink-0 ${
-                    group.visible
-                      ? 'text-[#8B93A7] hover:text-white'
-                      : 'text-[#4B5162] hover:text-[#8B93A7]'
-                  }`}
-                >
-                  {group.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-
-              {/* Child layers */}
-              {group.expanded && (
-                <div className="pl-4 space-y-0.5">
-                  {visibleGroupLayers.map((layer, idx) => {
-                    const isSelected = selectedLayerId === layer.id;
-                    const isSolo = soloLayerId === layer.id;
-                    const isReady = layer.status === 'ready' && Boolean(layer.imageUrl);
-
-                    return (
-                      <div
-                        key={layer.id}
-                        onClick={() => onSelectLayer(layer.id)}
-                        className={`group/layer flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-[#24324B] text-white'
-                            : 'text-[#C5CAD6] hover:bg-[#1E212A]'
-                        }`}
-                      >
-                        {/* Thumbnail */}
-                        <div className="w-6 h-6 rounded checkerboard-sm border border-[#2D3240] overflow-hidden shrink-0 flex items-center justify-center">
-                          {layer.imageUrl ? (
-                            <img
-                              src={layer.imageUrl}
-                              alt={layer.name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-contain"
-                            />
-                          ) : layer.status === 'generating' ? (
-                            <Loader2 className="w-3 h-3 text-[#60A5FA] animate-spin" />
-                          ) : layer.status === 'error' ? (
-                            <AlertCircle className="w-3 h-3 text-[#F87171]" />
-                          ) : (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#3A3F4E]" />
-                          )}
-                        </div>
-
-                        {/* Layer name & quiet status */}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs leading-tight truncate">{layer.name}</div>
-                          <div className="text-[10px] text-[#7E869A] flex items-center gap-1.5 truncate mt-0.5">
-                            {layer.status === 'generating' && (
-                              <span className="text-[#60A5FA]">拆分中</span>
-                            )}
-                            {isReady && (
-                              <span className="text-[#34D399] inline-flex items-center gap-0.5">
-                                <Check className="w-2.5 h-2.5" />
-                                已生成
-                              </span>
-                            )}
-                            {layer.status === 'error' && (
-                              <span className="text-[#F87171]">失败</span>
-                            )}
-                            {layer.status === 'pending' && <span>待拆分</span>}
-                            {layer.hint && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{layer.hint}</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Hover reorder + solo + visibility */}
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onMoveLayerOrder(layer.id, 'up');
-                            }}
-                            disabled={idx === 0}
-                            title="上移一层"
-                            className="opacity-0 group-hover/layer:opacity-100 disabled:opacity-0 p-0.5 text-[#7E869A] hover:text-white transition-opacity"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onMoveLayerOrder(layer.id, 'down');
-                            }}
-                            disabled={idx === visibleGroupLayers.length - 1}
-                            title="下移一层"
-                            className="opacity-0 group-hover/layer:opacity-100 disabled:opacity-0 p-0.5 text-[#7E869A] hover:text-white transition-opacity"
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleSoloLayer(layer.id);
-                            }}
-                            title={isSolo ? '取消独显' : '仅显示此层'}
-                            className={`p-0.5 transition-colors ${
-                              isSolo
-                                ? 'text-[#60A5FA]'
-                                : 'opacity-0 group-hover/layer:opacity-100 text-[#7E869A] hover:text-white'
-                            }`}
-                          >
-                            <Crosshair className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleLayerVisible(layer.id);
-                            }}
-                            title={layer.visible ? '隐藏图层' : '显示图层'}
-                            className={`p-0.5 transition-colors ${
-                              layer.visible
-                                ? 'text-[#8B93A7] hover:text-white'
-                                : 'text-[#4B5162] hover:text-[#8B93A7]'
-                            }`}
-                          >
-                            {layer.visible ? (
-                              <Eye className="w-3.5 h-3.5" />
-                            ) : (
-                              <EyeOff className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Collapsible imported parent assets shelf */}
-      <div className="border-t border-[#262932] bg-[#14161B]">
         <button
           type="button"
-          onClick={() => setParentsOpen((prev) => !prev)}
-          className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#C5CAD6] hover:text-white transition-colors"
+          onClick={onPlanLayers}
+          disabled={!sourceImageUrl || planning || busy}
+          title="调用视觉模型分析当前立绘并动态生成专属拆层方案"
+          className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-[#2A2233] text-[#F5F0E8] px-2.5 py-2 text-xs font-semibold hover:bg-[#3B3048] disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
         >
-          <span className="flex items-center gap-2">
-            <ImageIcon className="w-3.5 h-3.5 text-[#8B93A7]" />
-            <span>已导入父层与原图 ({parents.length + 1})</span>
-          </span>
-          {parentsOpen ? (
-            <ChevronDown className="w-3.5 h-3.5 text-[#7E869A]" />
+          {planning ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C4A265]" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-[#7E869A]" />
+            <Sparkles className="w-3.5 h-3.5 text-[#C4A265]" />
           )}
+          {planning ? "AI 规划图层中..." : "AI 看图自动规划图层"}
         </button>
 
-        {parentsOpen && (
-          <div className="max-h-56 overflow-y-auto px-3 pb-3 space-y-1.5">
-            {/* Original character */}
-            <div className="flex items-center gap-2.5 p-1.5 rounded bg-[#1B1E26] border border-[#272B36]">
-              <img
-                src={originalImageUrl}
-                alt="原始立绘"
-                referrerPolicy="no-referrer"
-                className="w-8 h-10 object-contain rounded bg-white shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-[#ECEEF2] truncate">原始立绘参考</div>
-                <div className="text-[10px] text-[#7E869A] font-mono-tabular">1024 × 1536 · 2:3</div>
-              </div>
+        <div className="flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            onClick={onLoadTemplate}
+            disabled={busy}
+            className="flex-1 rounded-lg border border-[#C4A265]/40 bg-[#FBF8F2]/70 px-2 py-1.5 text-[11px] text-[#5C4E46] hover:bg-[#EFE7D8] disabled:opacity-45"
+          >
+            载入标准基础模板
+          </button>
+          <button
+            type="button"
+            onClick={onAddGroup}
+            disabled={busy}
+            className="flex items-center gap-1 rounded-lg border border-[#C4A265]/40 bg-[#FBF8F2]/70 px-2.5 py-1.5 text-[11px] font-medium text-[#5C4E46] hover:bg-[#EFE7D8]"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-[#9C7A3F]" />
+            新增分组
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between text-[10px] text-[#6C5F58] px-0.5">
+          <span className="flex items-center gap-1">
+            <Layers className="w-3 h-3 text-[#9C7A3F]" />
+            图层树（上层在前 · 下层在后）
+          </span>
+          <div className="flex items-center gap-2">
+            {onExpandAllGroups && groups.length > 0 && (
               <button
                 type="button"
-                onClick={() => handleUploadTrigger('__original__')}
-                title="替换原图"
-                className="p-1.5 text-[#8B93A7] hover:text-white hover:bg-[#272B36] rounded transition-colors"
+                onClick={() => {
+                  const anyCollapsed = groups.some((g) => !g.expanded);
+                  onExpandAllGroups(anyCollapsed);
+                }}
+                className="text-[10px] text-[#9C7A3F] hover:underline"
               >
-                <Upload className="w-3.5 h-3.5" />
+                {groups.some((g) => !g.expanded) ? "全部展开" : "全部折叠"}
               </button>
-            </div>
-
-            {parents.map((parent) => (
-              <div
-                key={parent.id}
-                className="flex items-center gap-2.5 p-1.5 rounded bg-[#181B22] border border-[#242833]"
-              >
-                <img
-                  src={parent.imageUrl}
-                  alt={parent.name}
-                  referrerPolicy="no-referrer"
-                  className="w-8 h-10 object-contain rounded bg-white shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs text-[#D5D9E2] truncate">{parent.name}</div>
-                  <div className="text-[10px] text-[#7E869A] truncate">1664 × 2496</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleUploadTrigger(parent.id)}
-                  title={`替换 ${parent.shortName}`}
-                  className="p-1.5 text-[#8B93A7] hover:text-white hover:bg-[#272B36] rounded transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+            )}
+            <span className="font-semibold text-[#9C7A3F]">
+              {doneCount} / {layers.length} 就绪
+            </span>
           </div>
+        </div>
+      </div>
+
+      {/* Group & Layer Tree — block flow + space-y-2 prevents flex-shrink squishing */}
+      <div className="flex-1 min-h-0 overflow-y-auto atelier-scroll p-2 space-y-2">
+        {groups.length === 0 ? (
+          <div className="flex flex-col items-center justify-center text-center py-12 px-4 gap-2 text-[#6C5F58]">
+            <Layers className="w-7 h-7 text-[#C4A265]/60" />
+            <div className="text-xs font-semibold text-[#2A2233]">尚无图层方案</div>
+            <p className="text-[11px] leading-relaxed">
+              上传立绘后点击「AI 看图规划」自动按服饰拆解，或点击「载入标准基础模板」手动增删部件。
+            </p>
+          </div>
+        ) : (
+          groups.map((group, gIdx) => {
+            const groupLayers = layers.filter((l) => l.groupId === group.id);
+            const groupDone = groupLayers.filter((l) => Boolean(l.imageUrl)).length;
+
+            return (
+              <div
+                key={group.id}
+                className="shrink-0 rounded-xl border border-[#C4A265]/38 bg-[#FBF8F2]/80 overflow-hidden shadow-[0_1px_2px_rgba(42,34,51,0.04)]"
+              >
+                {/* Group Header */}
+                <div className="flex items-center gap-1 px-2 py-2 bg-[#EFE7D8]/65 border-b border-[#C4A265]/25">
+                  <button
+                    type="button"
+                    onClick={() => onToggleGroupExpand(group.id)}
+                    className="p-0.5 text-[#6C5F58] hover:text-[#2A2233]"
+                  >
+                    {group.expanded ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleGroupVisible(group.id)}
+                    className="p-0.5 text-[#6C5F58] hover:text-[#2A2233]"
+                    title="显示/隐藏整组"
+                  >
+                    {group.visible ? (
+                      <Eye className="w-3.5 h-3.5 text-[#9C7A3F]" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 opacity-45" />
+                    )}
+                  </button>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-bold truncate">{group.name}</div>
+                    <div className="text-[10px] text-[#6C5F58] truncate">
+                      {groupDone}/{groupLayers.length} 层 · {group.psdFolderName}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onMoveGroup(group.id, -1)}
+                      disabled={gIdx === 0}
+                      title="上移分组（Z 轴靠前）"
+                      className="p-1 rounded hover:bg-[#C4A265]/20 disabled:opacity-25"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMoveGroup(group.id, 1)}
+                      disabled={gIdx === groups.length - 1}
+                      title="下移分组（Z 轴靠后）"
+                      className="p-1 rounded hover:bg-[#C4A265]/20 disabled:opacity-25"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSplitGroup(group.id)}
+                      disabled={!sourceImageUrl || busy || groupLayers.length === 0}
+                      title="拆分本组已勾选图层"
+                      className="p-1 rounded text-[#9C7A3F] hover:bg-[#C4A265]/20 disabled:opacity-30"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddLayer(group.id)}
+                      title="在此分组添加图层"
+                      className="p-1 rounded hover:bg-[#C4A265]/20 text-[#4A6B44]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteGroup(group.id)}
+                      title="删除此分组"
+                      className="p-1 rounded hover:bg-[#9A3342]/15 text-[#9A3342]/80"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Layers in group */}
+                {group.expanded && (
+                  <div className="divide-y divide-[#C4A265]/18">
+                    {groupLayers.length === 0 ? (
+                      <div className="px-3 py-2 text-[11px] text-[#6C5F58] italic">
+                        空分组，点击右上角 + 添加图层
+                      </div>
+                    ) : (
+                      groupLayers.map((layer, lIdx) => {
+                        const selected = layer.id === selectedLayerId;
+                        return (
+                          <div
+                            key={layer.id}
+                            onClick={() => onSelectLayer(layer.id)}
+                            className={`group/row flex items-center gap-1.5 px-2 py-1.5 cursor-pointer transition-colors ${
+                              selected
+                                ? "bg-[#C4A265]/20 border-l-2 border-l-[#9C7A3F]"
+                                : "hover:bg-[#EFE7D8]/60"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={layer.checkedForSplit}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => onToggleLayerChecked(layer.id)}
+                              title="加入批量拆层"
+                              className="accent-[#9C7A3F] shrink-0"
+                            />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleLayerVisible(layer.id);
+                              }}
+                              className="p-0.5 text-[#6C5F58] hover:text-[#2A2233] shrink-0"
+                            >
+                              {layer.visible ? (
+                                <Eye className="w-3 h-3 text-[#9C7A3F]" />
+                              ) : (
+                                <EyeOff className="w-3 h-3 opacity-35" />
+                              )}
+                            </button>
+
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[11px] font-medium truncate">
+                                  {layer.name}
+                                </span>
+                                {layer.status === "splitting" && (
+                                  <Loader2 className="w-3 h-3 animate-spin text-[#9C7A3F] shrink-0" />
+                                )}
+                                {layer.status === "done" && layer.imageUrl && (
+                                  <CheckCircle2 className="w-3 h-3 text-[#4A6B44] shrink-0" />
+                                )}
+                                {layer.status === "error" && (
+                                  <AlertCircle className="w-3 h-3 text-[#9A3342] shrink-0" />
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 text-[9px] text-[#6C5F58]">
+                                <span className="px-1 py-0.2 rounded bg-[#EFE7D8] border border-[#C4A265]/30">
+                                  {layer.role}
+                                </span>
+                                <span>{layer.bone}</span>
+                                {layer.side !== "center" && (
+                                  <span className="text-[#9C7A3F] font-semibold">{layer.side}</span>
+                                )}
+                                {layer.variantKind !== "none" && (
+                                  <span className="text-[#4A6B44] font-semibold">
+                                    · {layer.variantKind}
+                                    {layer.variantSlot ? `:${layer.variantSlot}` : ""}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div
+                              className="hidden group-hover/row:flex items-center gap-0.5 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <label
+                                title="直接上传本地 PNG 到此层"
+                                className="p-1 rounded hover:bg-[#C4A265]/25 cursor-pointer text-[#6C5F58]"
+                              >
+                                <Upload className="w-3 h-3" />
+                                <input
+                                  type="file"
+                                  accept="image/png,image/webp"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    e.target.value = "";
+                                    if (f) onUploadLayerImage(layer.id, f);
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => onMoveLayer(layer.id, -1)}
+                                disabled={lIdx === 0}
+                                className="p-0.5 rounded hover:bg-[#C4A265]/25 disabled:opacity-25"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onMoveLayer(layer.id, 1)}
+                                disabled={lIdx === groupLayers.length - 1}
+                                className="p-0.5 rounded hover:bg-[#C4A265]/25 disabled:opacity-25"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteLayer(layer.id)}
+                                className="p-0.5 rounded hover:bg-[#9A3342]/15 text-[#9A3342]"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
     </aside>
