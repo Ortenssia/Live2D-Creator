@@ -24,7 +24,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     protocol: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     keyHint: "AIza... 开头的 Gemini API Key",
-    defaultImageModel: "gemini-2.5-flash-image",
+    defaultImageModel: "gemini-nano-banana-3",
     defaultPlannerModel: "gemini-2.5-flash",
   },
   {
@@ -59,7 +59,17 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   },
 ];
 
+export const GEMINI_CURATED_MODELS: RemoteModelInfo[] = [
+  { id: "gemini-nano-banana-3", displayName: "Gemini Nano Banana 3 (原生透明 2K · 推荐拆层)" },
+  { id: "gemini-3.1-flash-image-preview", displayName: "Gemini 3.1 Flash Image (Preview · 绿幕抠底)" },
+  { id: "gemini-3-pro-image-preview", displayName: "Gemini 3 Pro Image (Preview · 绿幕抠底)" },
+  { id: "gemini-2.5-flash-image", displayName: "Gemini 2.5 Flash Image (绿幕抠底)" },
+  { id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro (视觉规划)" },
+  { id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (视觉规划)" },
+];
+
 export const VERTEX_CURATED_MODELS: RemoteModelInfo[] = [
+  { id: "gemini-nano-banana-3", displayName: "Gemini Nano Banana 3 (原生透明 2K · 推荐拆层)" },
   { id: "gemini-3.1-flash-image-preview", displayName: "Gemini 3.1 Flash Image (Preview)" },
   { id: "gemini-3-pro-image-preview", displayName: "Gemini 3 Pro Image (Preview)" },
   { id: "gemini-2.5-flash-image", displayName: "Gemini 2.5 Flash Image" },
@@ -76,7 +86,12 @@ export function createProviderFromPreset(preset: ProviderPreset, suffix = ""): A
     protocol: preset.protocol,
     baseUrl: preset.baseUrl,
     apiKey: "",
-    cachedModels: preset.protocol === "vertex_ai" ? [...VERTEX_CURATED_MODELS] : [],
+    cachedModels:
+      preset.protocol === "vertex_ai"
+        ? [...VERTEX_CURATED_MODELS]
+        : preset.protocol === "gemini"
+          ? [...GEMINI_CURATED_MODELS]
+          : [],
   };
 }
 

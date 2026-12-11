@@ -1,4 +1,4 @@
-import type { CropRegion } from "../types";
+import type { CropRegion, MatteMode } from "../types";
 
 const imageElementCache = new Map<string, Promise<HTMLImageElement>>();
 
@@ -123,6 +123,131 @@ export function removeWhiteBackgroundOnCanvas(
   }
 
   ctx.putImageData(imgData, 0, 0);
+}
+
+/**
+ * Edge-preserving chroma-key green screen (#00FF00) remover with green spill suppression.
+ * Safely protects silver/white hair, white blouses, lace, and eye sclera without nibbling edges.
+ */
+export function removeChromaGreenBackgroundOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  threshold = 28,
+): void {
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const isBg = new Uint8Array(total);
+
+  // Higher threshold = slightly more aggressive keying; default 28 matches pure & mildly shaded #00FF00
+  const minGreenDominance = Math.max(22, 76 - Math.min(54, threshold));
+  const minGreenLevel = Math.max(70, 145 - Math.min(70, threshold));
+
+  const greenExcess = (idx: number): number => {
+    const p = idx * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    return g - Math.max(r, b);
+  };
+
+  const isKeyGreen = (idx: number): boolean => {
+    const p = idx * 4;
+    if (data[p + 3] < 16) return true;
+    const g = data[p + 1];
+    return g >= minGreenLevel && greenExcess(idx) >= minGreenDominance;
+  };
+
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const enqueue = (idx: number) => {
+    if (visited[idx]) return;
+    visited[idx] = 1;
+    if (isKeyGreen(idx)) {
+      isBg[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    enqueue(x);
+    enqueue((height - 1) * width + x);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    enqueue(y * width);
+    enqueue(y * width + (width - 1));
+  }
+
+  while (head < tail) {
+    const curr = queue[head++];
+    const cx = curr % width;
+    const cy = (curr - cx) / width;
+    if (cx > 0) enqueue(curr - 1);
+    if (cx < width - 1) enqueue(curr + 1);
+    if (cy > 0) enqueue(curr - width);
+    if (cy < height - 1) enqueue(curr + width);
+  }
+
+  // Also clear enclosed pure-green holes (e.g. between arm and torso or inside shoe opening)
+  const strictInteriorDom = minGreenDominance + 22;
+  for (let i = 0; i < total; i++) {
+    if (!isBg[i]) {
+      const p = i * 4;
+      if (data[p + 3] >= 16 && data[p + 1] >= minGreenLevel + 15 && greenExcess(i) >= strictInteriorDom) {
+        isBg[i] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < total; i++) {
+    if (isBg[i]) data[i * 4 + 3] = 0;
+  }
+
+  // Soft anti-aliased fringe ramp + green spill desaturation along keyed edges
+  const spillRange = Math.max(24, minGreenDominance * 1.15);
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      if (isBg[idx]) continue;
+      const nearBg =
+        isBg[idx - 1] || isBg[idx + 1] || isBg[idx - width] || isBg[idx + width];
+      const p = idx * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const maxRB = r > b ? r : b;
+      const excess = g - maxRB;
+
+      if (nearBg && excess > 6) {
+        const factor = Math.max(0, Math.min(1, 1 - excess / spillRange));
+        data[p + 3] = Math.round(data[p + 3] * factor);
+        data[p + 1] = maxRB; // suppress green fringe spill cleanly
+      } else if (excess > 14 && nearBg) {
+        data[p + 1] = Math.round(maxRB + (g - maxRB) * 0.25);
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+export function applyBackdropMatteOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  matteMode: MatteMode = "white",
+  threshold = 22,
+): void {
+  if (matteMode === "chroma_green") {
+    removeChromaGreenBackgroundOnCanvas(ctx, width, height, threshold);
+  } else {
+    removeWhiteBackgroundOnCanvas(ctx, width, height, threshold);
+  }
 }
 
 export async function prepareSourceImageForApi(
@@ -472,6 +597,28 @@ export async function alignAndStripFiducialMarkers(
     }
 
     if (scaleX >= 0.55 && scaleX <= 1.85 && scaleY >= 0.55 && scaleY <= 1.85) {
+      const shiftXPx = Math.round(((scaleX * 0.5 + offsetX) - 0.5) * w);
+      const shiftYPx = Math.round(((scaleY * 0.5 + offsetY) - 0.5) * h);
+      const negligibleDrift =
+        Math.abs(scaleX - 1) < 0.015 &&
+        Math.abs(scaleY - 1) < 0.015 &&
+        Math.abs(shiftXPx) <= 3 &&
+        Math.abs(shiftYPx) <= 3;
+
+      // Avoid full-canvas resampling interpolation blur when the model already held exact 1:1 framing
+      if (negligibleDrift) {
+        return {
+          alignedDataUrl: srcCanvas.toDataURL("image/png"),
+          detectedCount: found.length,
+          reprojected: false,
+          scaleX,
+          scaleY,
+          shiftXPx,
+          shiftYPx,
+          summary: `${found.length}/4 角标直出锁定 (免重采样, 偏差 ${shiftXPx >= 0 ? "+" : ""}${shiftXPx},${shiftYPx >= 0 ? "+" : ""}${shiftYPx}px)`,
+        };
+      }
+
       const outCanvas = document.createElement("canvas");
       outCanvas.width = w;
       outCanvas.height = h;
@@ -481,8 +628,6 @@ export async function alignAndStripFiducialMarkers(
         octx.imageSmoothingQuality = "high";
         octx.clearRect(0, 0, w, h);
         octx.drawImage(srcCanvas, offsetX * w, offsetY * h, scaleX * w, scaleY * h);
-        const shiftXPx = Math.round(((scaleX * 0.5 + offsetX) - 0.5) * w);
-        const shiftYPx = Math.round(((scaleY * 0.5 + offsetY) - 0.5) * h);
         reprojected = true;
         return {
           alignedDataUrl: outCanvas.toDataURL("image/png"),
@@ -510,6 +655,167 @@ export async function alignAndStripFiducialMarkers(
       found.length >= 2
         ? `检测到 ${found.length}/4 角标但比例异常，保留原尺寸`
         : `仅检测到 ${found.length}/4 角标（可能发生缩放跑偏）`,
+  };
+}
+
+/**
+ * Lightweight edge-gradient cross-correlation template matcher for translation-only micro-alignment.
+ * Replaces neon fiducial squares for small 1-12px drifts with ZERO scaling or resampling blur.
+ */
+export async function alignLayerByEdgeCorrelation(
+  layerDataUrl: string,
+  referenceSourceUrl: string,
+  options?: { cropRegion?: CropRegion; maxShiftRatio?: number },
+): Promise<{
+  alignedDataUrl: string;
+  shiftXPx: number;
+  shiftYPx: number;
+  improved: boolean;
+  summary: string;
+}> {
+  const [layerImg, refImg] = await Promise.all([
+    loadImage(layerDataUrl),
+    loadImage(referenceSourceUrl),
+  ]);
+  const lw = layerImg.naturalWidth;
+  const lh = layerImg.naturalHeight;
+  const aspect = lw / Math.max(1, lh);
+  const sampleMax = 256;
+  const sw = aspect >= 1 ? sampleMax : Math.max(64, Math.round(sampleMax * aspect));
+  const sh = aspect >= 1 ? Math.max(64, Math.round(sampleMax / aspect)) : sampleMax;
+
+  const extractEdges = (
+    img: HTMLImageElement,
+    crop?: CropRegion,
+  ): { edges: Float32Array; mask: Uint8Array } => {
+    const c = document.createElement("canvas");
+    c.width = sw;
+    c.height = sh;
+    const ctx = c.getContext("2d")!;
+    if (crop) {
+      ctx.drawImage(
+        img,
+        Math.round(crop.x * img.naturalWidth),
+        Math.round(crop.y * img.naturalHeight),
+        Math.max(1, Math.round(crop.w * img.naturalWidth)),
+        Math.max(1, Math.round(crop.h * img.naturalHeight)),
+        0,
+        0,
+        sw,
+        sh,
+      );
+    } else {
+      ctx.drawImage(img, 0, 0, sw, sh);
+    }
+    const d = ctx.getImageData(0, 0, sw, sh).data;
+    const lum = new Float32Array(sw * sh);
+    const mask = new Uint8Array(sw * sh);
+    for (let i = 0; i < sw * sh; i++) {
+      const p = i * 4;
+      const a = d[p + 3];
+      mask[i] = a > 40 ? 1 : 0;
+      lum[i] = a > 10 ? 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2] : 255;
+    }
+    const edges = new Float32Array(sw * sh);
+    for (let y = 1; y < sh - 1; y++) {
+      const row = y * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const idx = row + x;
+        const gx = lum[idx + 1] - lum[idx - 1];
+        const gy = lum[idx + sw] - lum[idx - sw];
+        edges[idx] = Math.hypot(gx, gy);
+      }
+    }
+    return { edges, mask };
+  };
+
+  const layerSample = extractEdges(layerImg);
+  const refSample = extractEdges(refImg, options?.cropRegion);
+
+  // Collect active edge pixels on the extracted layer so search stays fast (<15ms)
+  const pts: Array<{ x: number; y: number; e: number }> = [];
+  for (let y = 2; y < sh - 2; y++) {
+    const row = y * sw;
+    for (let x = 2; x < sw - 2; x++) {
+      const idx = row + x;
+      if (layerSample.mask[idx] && layerSample.edges[idx] > 18) {
+        pts.push({ x, y, e: layerSample.edges[idx] });
+      }
+    }
+  }
+  if (pts.length < 25) {
+    return {
+      alignedDataUrl: layerDataUrl,
+      shiftXPx: 0,
+      shiftYPx: 0,
+      improved: false,
+      summary: "原位直出（无角标干扰）",
+    };
+  }
+
+  const maxSearch = Math.max(3, Math.min(10, Math.round((options?.maxShiftRatio ?? 0.025) * sw)));
+  const scoreShift = (dx: number, dy: number): number => {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const nx = pts[i].x + dx;
+      const ny = pts[i].y + dy;
+      if (nx >= 1 && nx < sw - 1 && ny >= 1 && ny < sh - 1) {
+        sum += pts[i].e * refSample.edges[ny * sw + nx];
+      }
+    }
+    return sum;
+  };
+
+  const zeroScore = scoreShift(0, 0);
+  let bestScore = zeroScore;
+  let bestDx = 0;
+  let bestDy = 0;
+  for (let dy = -maxSearch; dy <= maxSearch; dy++) {
+    for (let dx = -maxSearch; dx <= maxSearch; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const sc = scoreShift(dx, dy);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  // Only translate if correlation genuinely improves by >= 8% over (0, 0)
+  if ((bestDx === 0 && bestDy === 0) || bestScore < zeroScore * 1.08) {
+    return {
+      alignedDataUrl: layerDataUrl,
+      shiftXPx: 0,
+      shiftYPx: 0,
+      improved: false,
+      summary: "边缘对齐通过（0px 偏移，免重采样）",
+    };
+  }
+
+  const shiftXPx = Math.round((bestDx / sw) * lw);
+  const shiftYPx = Math.round((bestDy / sh) * lh);
+  const out = document.createElement("canvas");
+  out.width = lw;
+  out.height = lh;
+  const octx = out.getContext("2d");
+  if (!octx) {
+    return {
+      alignedDataUrl: layerDataUrl,
+      shiftXPx: 0,
+      shiftYPx: 0,
+      improved: false,
+      summary: "原位直出",
+    };
+  }
+  octx.clearRect(0, 0, lw, lh);
+  octx.drawImage(layerImg, shiftXPx, shiftYPx);
+  return {
+    alignedDataUrl: out.toDataURL("image/png"),
+    shiftXPx,
+    shiftYPx,
+    improved: true,
+    summary: `边缘纯平移微调 (${shiftXPx >= 0 ? "+" : ""}${shiftXPx},${shiftYPx >= 0 ? "+" : ""}${shiftYPx}px，无缩放模糊)`,
   };
 }
 
@@ -683,6 +989,7 @@ export async function renderParentLayerAsSource(options: {
   canvasHeight: number;
   parentCropRegion?: CropRegion;
   removeWhiteBg?: boolean;
+  matteMode?: MatteMode;
   matteThreshold?: number;
 }): Promise<string> {
   const img = await loadImage(options.parentImageUrl);
@@ -709,7 +1016,13 @@ export async function renderParentLayerAsSource(options: {
   }
 
   if (options.removeWhiteBg) {
-    removeWhiteBackgroundOnCanvas(ctx, canvas.width, canvas.height, options.matteThreshold ?? 22);
+    applyBackdropMatteOnCanvas(
+      ctx,
+      canvas.width,
+      canvas.height,
+      options.matteMode || "white",
+      options.matteThreshold ?? 22,
+    );
   }
   return canvas.toDataURL("image/png");
 }
@@ -720,9 +1033,10 @@ export async function getProcessedDisplayUrl(
   src: string,
   removeWhiteBg: boolean,
   matteThreshold: number,
+  matteMode: MatteMode = "white",
 ): Promise<string> {
   if (!removeWhiteBg) return src;
-  const cacheKey = `${src.slice(0, 96)}::${src.length}::${matteThreshold}`;
+  const cacheKey = `${src.slice(0, 96)}::${src.length}::${matteMode}::${matteThreshold}`;
   const cached = processedUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -734,7 +1048,7 @@ export async function getProcessedDisplayUrl(
   if (!ctx) return src;
 
   ctx.drawImage(img, 0, 0);
-  removeWhiteBackgroundOnCanvas(ctx, canvas.width, canvas.height, matteThreshold);
+  applyBackdropMatteOnCanvas(ctx, canvas.width, canvas.height, matteMode, matteThreshold);
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) return src;
@@ -749,6 +1063,7 @@ export async function renderLayerForExport(options: {
   canvasHeight: number;
   cropRegion?: CropRegion;
   removeWhiteBg?: boolean;
+  matteMode?: MatteMode;
   matteThreshold?: number;
   fullCanvas?: boolean;
 }): Promise<{ canvas: HTMLCanvasElement; left: number; top: number }> {
@@ -769,7 +1084,13 @@ export async function renderLayerForExport(options: {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, width, height);
     if (options.removeWhiteBg) {
-      removeWhiteBackgroundOnCanvas(ctx, width, height, options.matteThreshold ?? 22);
+      applyBackdropMatteOnCanvas(
+        ctx,
+        width,
+        height,
+        options.matteMode || "white",
+        options.matteThreshold ?? 22,
+      );
     }
     return { canvas, left, top };
   }
@@ -795,7 +1116,13 @@ export async function renderLayerForExport(options: {
       const tctx = tmp.getContext("2d");
       if (tctx) {
         tctx.drawImage(img, 0, 0, width, height);
-        removeWhiteBackgroundOnCanvas(tctx, width, height, options.matteThreshold ?? 22);
+        applyBackdropMatteOnCanvas(
+          tctx,
+          width,
+          height,
+          options.matteMode || "white",
+          options.matteThreshold ?? 22,
+        );
         ctx.drawImage(tmp, left, top);
       }
     } else {
@@ -804,10 +1131,11 @@ export async function renderLayerForExport(options: {
   } else {
     ctx.drawImage(img, 0, 0, options.canvasWidth, options.canvasHeight);
     if (options.removeWhiteBg) {
-      removeWhiteBackgroundOnCanvas(
+      applyBackdropMatteOnCanvas(
         ctx,
         options.canvasWidth,
         options.canvasHeight,
+        options.matteMode || "white",
         options.matteThreshold ?? 22,
       );
     }

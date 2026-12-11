@@ -214,6 +214,15 @@ function makeLayer(
 export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitLayer[] } {
   const groups: LayerGroup[] = [
     {
+      id: "group-parents",
+      name: "阶段一 · 粗父层（仅作拆层输入源）",
+      psdFolderName: "00_Parents",
+      description: "先拆出 5 个互不遮挡的干净粗父层并检视确认，阶段二细层将自动挂载对应父层递归拆分（不参与最终合成与导出）。",
+      visible: false,
+      expanded: true,
+      isParentGroup: true,
+    },
+    {
       id: "group-front-hair",
       name: "前发与鬓角",
       psdFolderName: "01_Hair_Front",
@@ -259,6 +268,63 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
   ];
 
   const layers: SplitLayer[] = [
+    // Stage 1: Clean De-Occluded Coarse Parent Layers
+    makeLayer({
+      id: "parent_front_hair",
+      groupId: "group-parents",
+      name: "父层·前发整体",
+      psdName: "Parent_Front_Hair",
+      role: "front_hair",
+      side: "center",
+      visible: false,
+      isCoarseParent: true,
+      prompt: "Extract ONLY the complete front hair group (forehead bangs, ahoge, and left/right side hair locks). Remove head, face, eyes, clothing, and back hair.",
+    }),
+    makeLayer({
+      id: "parent_head_face",
+      groupId: "group-parents",
+      name: "父层·无刘海头部五官",
+      psdName: "Parent_Head_Face",
+      role: "face",
+      side: "center",
+      visible: false,
+      isCoarseParent: true,
+      prompt: "Extract ONLY the complete head and face WITH ALL facial features intact (eyebrows, eyelashes, eyes, nose, mouth, ears) while COMPLETELY REMOVING all front bangs, side hair, hat, and back hair. Seamlessly reconstruct the forehead skin and eyebrow arcs behind the bangs.",
+    }),
+    makeLayer({
+      id: "parent_outfit",
+      groupId: "group-parents",
+      name: "父层·完整服饰",
+      psdName: "Parent_Outfit",
+      role: "topwear",
+      side: "center",
+      visible: false,
+      isCoarseParent: true,
+      prompt: "Extract ONLY the complete clothing ensemble (jacket/cardigan, blouse/collar, skirt, ribbons/accessories) while removing all hair strands, head, hands, and legs. Cleanly inpaint hair-occluded collar and shoulder cloth.",
+    }),
+    makeLayer({
+      id: "parent_body",
+      groupId: "group-parents",
+      name: "父层·素体四肢",
+      psdName: "Parent_Body",
+      role: "torso",
+      side: "center",
+      visible: false,
+      isCoarseParent: true,
+      prompt: "Extract ONLY the neck, arms/hands, and legs cleanly separated from clothing and hair. Reconstruct upper thighs slightly under the skirt hem and neck cleanly under the collar.",
+    }),
+    makeLayer({
+      id: "parent_back_hair",
+      groupId: "group-parents",
+      name: "父层·后发整体",
+      psdName: "Parent_Back_Hair",
+      role: "back_hair",
+      side: "center",
+      visible: false,
+      isCoarseParent: true,
+      prompt: "Extract ONLY the complete back hair and braids behind the head, neck, and shoulders. Cleanly inpaint back hair strands occluded by the body and remove all front bangs, face, and clothes.",
+    }),
+
     // Front Hair
     makeLayer({
       id: "front_hair_bangs",
@@ -268,6 +334,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "front_hair",
       side: "center",
       depth: 0.24,
+      sourceLayerId: "parent_front_hair",
       prompt: "Extract ONLY the forehead front bangs and ahoge strands above the eyes. Exclude outer side locks, face, and back hair.",
     }),
     makeLayer({
@@ -278,6 +345,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "front_hair",
       side: "left",
       depth: 0.27,
+      sourceLayerId: "parent_front_hair",
       prompt: "Extract ONLY the character's LEFT side hair lock (on the viewer's RIGHT side of the face). Remove bangs, face, and back hair.",
     }),
     makeLayer({
@@ -288,6 +356,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "front_hair",
       side: "right",
       depth: 0.27,
+      sourceLayerId: "parent_front_hair",
       prompt: "Extract ONLY the character's RIGHT side hair lock (on the viewer's LEFT side of the face). Remove bangs, face, and back hair.",
     }),
 
@@ -300,6 +369,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "eyebrow",
       side: "left",
       depth: 0.34,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -313,6 +383,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "eyebrow",
       side: "right",
       depth: 0.34,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -326,6 +397,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "eyelash",
       side: "left",
       depth: 0.35,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -339,6 +411,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "eyelash",
       side: "right",
       depth: 0.35,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -352,6 +425,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "iris",
       side: "left",
       depth: 0.37,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -365,6 +439,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "iris",
       side: "right",
       depth: 0.37,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -378,6 +453,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "eyewhite",
       side: "left",
       depth: 0.38,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -391,6 +467,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "eyewhite",
       side: "right",
       depth: 0.38,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -404,6 +481,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "mouth",
       side: "center",
       depth: 0.38,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -417,6 +495,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "nose",
       side: "center",
       depth: 0.39,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
@@ -432,6 +511,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       depth: 0.39,
       visible: false,
       opacity: 60,
+      sourceLayerId: "parent_head_face",
       variantKind: "blush",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
@@ -446,10 +526,11 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "face",
       side: "center",
       depth: 0.41,
+      sourceLayerId: "parent_head_face",
       useLocalCrop: true,
       cropRegion: DEFAULT_FACE_CROP,
       aspectRatio: "1:1",
-      prompt: "Extract ONLY the bare face skin and jawline silhouette. Completely REMOVE eyebrows, eyelashes, eyes, nose, mouth, blush, and front hair, seamlessly inpainting smooth matching skin across the forehead and eye/mouth zones.",
+      prompt: "Extract ONLY the bare face skin and jawline silhouette stopping cleanly at the chin (NO neck below chin). Completely remove eyebrows, eyelashes, eyes, nose, mouth, blush, and hair, seamlessly inpainting smooth matching skin.",
     }),
 
     // Outfit
@@ -461,6 +542,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "topwear",
       side: "center",
       depth: 0.55,
+      sourceLayerId: "parent_outfit",
       prompt: "Extract ONLY the main upper-body garment (shirt/blouse/dress bodice/collar). Remove arms, hair overlap, and skirt, cleanly inpainting hair-occluded collar/shoulder details.",
     }),
     makeLayer({
@@ -471,6 +553,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "skirt",
       side: "center",
       depth: 0.59,
+      sourceLayerId: "parent_outfit",
       prompt: "Extract ONLY the skirt or lower-body garment. Remove legs, upper bodice, and overhanging hair.",
     }),
 
@@ -483,6 +566,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "neck",
       side: "center",
       depth: 0.52,
+      sourceLayerId: "parent_body",
       prompt: "Extract ONLY the neck and upper collarbone skin, extending slightly upward under the chin and downward under the collar so head tilt never exposes a gap.",
     }),
     makeLayer({
@@ -493,6 +577,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "arm",
       side: "left",
       depth: 0.65,
+      sourceLayerId: "parent_body",
       prompt: "Extract ONLY the character's LEFT arm and hand (viewer's right side) including its sleeve if fused, with rounded shoulder joint padding.",
     }),
     makeLayer({
@@ -503,6 +588,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "arm",
       side: "right",
       depth: 0.65,
+      sourceLayerId: "parent_body",
       prompt: "Extract ONLY the character's RIGHT arm and hand (viewer's left side) including its sleeve if fused, with rounded shoulder joint padding.",
     }),
     makeLayer({
@@ -513,6 +599,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "leg",
       side: "left",
       depth: 0.67,
+      sourceLayerId: "parent_body",
       prompt: "Extract ONLY the character's LEFT leg (viewer's right leg), extending slightly upward under the skirt hem.",
     }),
     makeLayer({
@@ -523,6 +610,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "leg",
       side: "right",
       depth: 0.67,
+      sourceLayerId: "parent_body",
       prompt: "Extract ONLY the character's RIGHT leg (viewer's left leg), extending slightly upward under the skirt hem.",
     }),
     makeLayer({
@@ -533,7 +621,10 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "footwear",
       side: "left",
       depth: 0.63,
-      prompt: "Extract ONLY the character's LEFT shoe/boot (viewer's right foot).",
+      useLocalCrop: true,
+      cropRegion: { x: 0.25, y: 0.72, w: 0.42, h: 0.28 },
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's LEFT shoe/boot (viewer's right foot) with hollow ankle opening.",
     }),
     makeLayer({
       id: "footwear_r",
@@ -543,7 +634,10 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "footwear",
       side: "right",
       depth: 0.63,
-      prompt: "Extract ONLY the character's RIGHT shoe/boot (viewer's left foot).",
+      useLocalCrop: true,
+      cropRegion: { x: 0.25, y: 0.72, w: 0.42, h: 0.28 },
+      aspectRatio: "1:1",
+      prompt: "Extract ONLY the character's RIGHT shoe/boot (viewer's left foot) with hollow ankle opening.",
     }),
 
     // Back Hair
@@ -555,6 +649,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       role: "back_hair",
       side: "center",
       depth: 0.84,
+      sourceLayerId: "parent_back_hair",
       prompt: "Extract ONLY the back hair mass behind the head, neck, and shoulders. Cleanly inpaint the hair region behind the neck and body while removing all front bangs, face, and clothing.",
     }),
   ];

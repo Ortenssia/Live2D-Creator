@@ -227,7 +227,7 @@ export async function exportElainaAvatarZip(options: {
   // Order layers bottom-to-top (reverse of top-to-bottom UI tree)
   const groupOrder = new Map(groups.map((g, idx) => [g.id, idx]));
   const orderedTopToBottom = [...layers]
-    .filter((l) => Boolean(l.imageUrl))
+    .filter((l) => Boolean(l.imageUrl) && !l.isCoarseParent)
     .sort((a, b) => {
       const ga = groupOrder.get(a.groupId) ?? 999;
       const gb = groupOrder.get(b.groupId) ?? 999;
@@ -283,6 +283,7 @@ export async function exportElainaAvatarZip(options: {
       canvasHeight,
       cropRegion: layer.useLocalCrop ? layer.cropRegion : undefined,
       removeWhiteBg: layer.removeWhiteBg,
+      matteMode: layer.matteMode || "white",
       matteThreshold: layer.matteThreshold,
       fullCanvas: true,
     });
@@ -515,7 +516,7 @@ export async function exportLive2DPsd(options: {
     onProgress,
   } = options;
 
-  const readyLayers = layers.filter((l) => Boolean(l.imageUrl));
+  const readyLayers = layers.filter((l) => Boolean(l.imageUrl) && !l.isCoarseParent);
   const totalSteps = readyLayers.length + (includeReferenceLayer && originalImageUrl ? 1 : 0);
   let step = 0;
   const psdChildren: Layer[] = [];
@@ -554,6 +555,7 @@ export async function exportLive2DPsd(options: {
         canvasHeight,
         cropRegion: layer.useLocalCrop ? layer.cropRegion : undefined,
         removeWhiteBg: layer.removeWhiteBg,
+        matteMode: layer.matteMode || "white",
         matteThreshold: layer.matteThreshold,
         fullCanvas: false,
       });
@@ -605,7 +607,7 @@ export async function exportLayersAsZip(options: {
   onProgress?: (current: number, total: number, label: string) => void;
 }): Promise<{ exportedCount: number; filename: string }> {
   const { groups, layers, canvasWidth, canvasHeight, avatarId, onProgress } = options;
-  const readyLayers = layers.filter((l) => Boolean(l.imageUrl));
+  const readyLayers = layers.filter((l) => Boolean(l.imageUrl) && !l.isCoarseParent);
   if (readyLayers.length === 0) {
     throw new Error("还没有已完成的图层。");
   }
@@ -630,6 +632,7 @@ export async function exportLayersAsZip(options: {
         canvasHeight,
         cropRegion: layer.useLocalCrop ? layer.cropRegion : undefined,
         removeWhiteBg: layer.removeWhiteBg,
+        matteMode: layer.matteMode || "white",
         matteThreshold: layer.matteThreshold,
         fullCanvas: true,
       });

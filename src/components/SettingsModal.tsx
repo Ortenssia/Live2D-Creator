@@ -877,12 +877,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   拆层请求原生透明底（Alpha）
                   {!splitModelCaps.supportsNativeTransparent && (
                     <span className="ml-1.5 text-[10px] font-normal text-[#9C7A3F]">
-                      · 当前模型建议关闭，改用内置纯白抠底
+                      · 当前模型建议关闭，改用纯绿幕色度抠图（保护银发/白衣）
                     </span>
                   )}
                 </div>
                 <div className="text-[10px] text-[#6C5F58]">
-                  仅支持原生透明输出的模型开启；常规模型关闭后工坊会自动边缘保真去白底。
+                  推荐使用 `gemini-nano-banana-3`（原生透明 2K + 高深度思考）；常规模型关闭后自动使用纯绿幕 `#00FF00` 色度抠图与去绿边。
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2 cursor-pointer pt-2 border-t border-[#C4A265]/20">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.useFiducialMarkers)}
+                onChange={(e) =>
+                  setDraft((s) => ({ ...s, useFiducialMarkers: e.target.checked }))
+                }
+                className="accent-[#9C7A3F] mt-0.5"
+              />
+              <div>
+                <div className="font-semibold text-[#2A2233]">
+                  启用四角霓虹校准方块（可选兜底，默认关闭）
+                </div>
+                <div className="text-[10px] text-[#6C5F58]">
+                  默认使用无干扰的「边缘互相关纯平移微调 + 1:1 紧裁」锁位，避免角标分散注意力或重采样发软；仅在个别大件发生严重缩放跑偏时开启。
                 </div>
               </div>
             </label>

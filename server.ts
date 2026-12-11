@@ -1233,22 +1233,23 @@ async function startServer() {
       const source = stripDataUrlPrefix(sourceImage);
 
       const plannerPrompt = [
-        "You are a senior 2D Live2D rigging technical artist planning layer splits for the Elaina Avatar Rig engine.",
-        "Inspect the character illustration and propose a practical, clean set of layer groups and split layers tailored ONLY to what actually exists in THIS outfit (never invent hats, cloaks, or props that are not drawn).",
+        "You are a senior 2D Live2D rigging technical artist planning a TWO-STAGE hierarchical PSD layer split for the Elaina Avatar Rig engine.",
+        "Inspect the character illustration and plan ONLY parts that actually exist in THIS outfit (never invent hats, cloaks, or props not drawn).",
         hint ? `Additional user note: ${hint}` : "",
-        "Rules:",
-        "1. Order groups from TOP (front-most Z) to BOTTOM (back-most Z).",
-        "2. Every layer MUST specify:",
-        "   - id: unique lowercase ASCII slug (^[a-z0-9][a-z0-9_-]*$)",
-        "   - name: concise Chinese display name",
-        "   - psdName: concise English PascalCase/snake_case layer name",
-        "   - role: one of [face, eyebrow, eyelash, eyewhite, iris, iris_highlight, nose, mouth, blush, ear, front_hair, back_hair, headwear, neck, torso, topwear, cloak, sleeve, arm, skirt, leg, footwear, prop, accessory]",
-        "   - side: character-perspective left, right, or center (NOTE: viewer right = character left; viewer left = character right!)",
-        "   - bone: one of [feet, torso, waist, neck, head, shoulder_l, shoulder_r]",
-        "   - hit_zone: one of [head, cheek, chest, skirt, thigh, hand, foot, none]",
-        "   - prompt: clear English in-place extraction & occlusion-inpainting instruction for an image-splitting model. For paired or crossed limbs (legs/arms/eyes), ALWAYS explicitly state BOTH character-perspective AND viewer-perspective position (e.g., 'viewer-LEFT thigh going behind the front leg' vs 'viewer-RIGHT front leg') so left/right never duplicate.",
-        "3. Return STRICT JSON ONLY (no markdown fences) matching:",
-        `{"groups":[{"id":"group-slug","name":"中文分组名","psdFolderName":"01_Folder","useLocalCrop":false,"layers":[{"id":"layer-slug","name":"中文图层名","psdName":"Layer_Name","role":"face","side":"center","bone":"head","hit_zone":"cheek","prompt":"..."}]}]}`,
+        "Two-Stage Architecture Rules:",
+        "1. First group MUST be `00_Parents` (`isParentGroup: true`, hidden in final composite) containing 5-6 clean coarse parent layers extracted from the full art so Stage 2 fine layers have zero cross-layer occlusion:",
+        "   - `parent_front_hair` (front bangs, ahoge, side locks)",
+        "   - `parent_head_face` (complete head & face with ALL front bangs/hat removed and eyebrows/forehead cleanly reconstructed)",
+        "   - `parent_outfit` (all clothing with hair overlap cleanly removed & inpainted)",
+        "   - `parent_body` (neck, arms/hands, and legs cleanly separated from clothing)",
+        "   - `parent_back_hair` (complete back hair & braids behind torso)",
+        "   - add `parent_headwear` ONLY if wearing a hat/headpiece.",
+        "2. Remaining groups (Stage 2 fine Live2D layers) are ordered from TOP (front-most Z) to BOTTOM (back-most Z). Every fine layer MUST set `sourceLayerId` pointing to its Stage 1 coarse parent ID when applicable (e.g., all facial layers -> `parent_head_face`, clothes -> `parent_outfit`, front hair -> `parent_front_hair`, limbs/neck -> `parent_body`).",
+        "3. Sandwich Occlusion Rule: Any garment/accessory wrapping front-and-back around head, wrist, neck, or ankle MUST be split into front + back layers (e.g. hat crown front + brim inner back; wide sleeve front + sleeve back lining; folded collar flaps front + bow/tie + shirt body).",
+        "4. Tight 1:1 Local Crop Rule: Set `useLocalCrop: true` and a tight square-ratio `cropRegion` (`{x, y, w, h}` with `w/h ≈ 1.5` on 2:3 portraits) for ALL small sub-10% parts: facial parts (`x:0.32, y:0.06, w:0.36, h:0.24`), neck bow/collar/brooch (`x:0.305, y:0.20, w:0.39, h:0.26`), and shoes (`x:0.25, y:0.72, w:0.42, h:0.28`).",
+        "5. Every layer MUST specify: id (lowercase ASCII slug), name (concise Chinese), psdName (English PascalCase), role ([face, eyebrow, eyelash, eyewhite, iris, iris_highlight, nose, mouth, blush, ear, front_hair, back_hair, headwear, neck, torso, topwear, cloak, sleeve, arm, skirt, leg, footwear, prop, accessory]), side (character-perspective left/right/center; viewer right = character left), bone ([feet, torso, waist, neck, head, shoulder_l, shoulder_r]), hit_zone ([head, cheek, chest, skirt, thigh, hand, foot, none]), optional `isCoarseParent`, optional `sourceLayerId`, optional `useLocalCrop` & `cropRegion`, and a concise positive-first English `prompt` (Extract ONLY ...; remove ...; seamlessly inpaint occluded areas).",
+        "6. Return STRICT JSON ONLY (no markdown fences) matching:",
+        `{"groups":[{"id":"parents","name":"阶段一·粗父层","psdFolderName":"00_Parents","isParentGroup":true,"layers":[{"id":"parent_head_face","name":"无刘海头部五官父层","psdName":"Parent_Head_Face","role":"face","side":"center","bone":"head","hit_zone":"head","isCoarseParent":true,"prompt":"..."}]},{"id":"face","name":"五官与表情","psdFolderName":"02_Face","useLocalCrop":true,"layers":[{"id":"eyelash_l","name":"左睫毛","psdName":"Eyelash_L","role":"eyelash","side":"left","bone":"head","hit_zone":"cheek","sourceLayerId":"parent_head_face","useLocalCrop":true,"cropRegion":{"x":0.32,"y":0.06,"w":0.36,"h":0.24},"prompt":"..."}]}]}`,
       ]
         .filter(Boolean)
         .join("\n");
@@ -1331,6 +1332,7 @@ async function startServer() {
         provider: reqProvider,
         model,
         transparentBg,
+        backdropMode,
         sourceImage,
         referenceImage,
         layerName,
@@ -1347,47 +1349,50 @@ async function startServer() {
       }
 
       const provider = resolveProvider(reqProvider);
-      const framingRule = isCroppedFace
-        ? "CRITICAL IN-PLACE PIXEL LOCK: Treat Image 1 (1:1 close-up crop of a specific region of the character) as a LOCKED Photoshop canvas. Perform an IN-PLACE erase edit: keep ONLY the requested single part at its EXACT original pixel (x, y) coordinates, EXACT original pixel size, EXACT tilt angle, and EXACT lineart/shading. STRICTLY FORBIDDEN: Do NOT re-center, zoom in, enlarge, shift, rotate, or re-frame the part! Leave all other pixels 100% empty."
-        : "CRITICAL IN-PLACE PIXEL LOCK: Treat Image 1 (full-body illustration) as a LOCKED Photoshop canvas. Perform an IN-PLACE erase edit: keep ONLY the requested single part at its EXACT original pixel (x, y) coordinates and EXACT original percentage of the canvas. STRICTLY FORBIDDEN: Do NOT zoom in, scale up, re-center, or turn the part into a full-frame centered product shot! If the part only occupies the upper 35% or torso 25% of Image 1 (such as back hair, cardigan torso, or a single sleeve), it MUST stay in that exact 25-35% region at exact 1:1 scale with the rest of the canvas completely empty.";
+      const effectiveBackdrop: "transparent" | "chroma_green" | "white" = transparentBg
+        ? "transparent"
+        : backdropMode === "white"
+          ? "white"
+          : "chroma_green";
 
-      const fiducialRule = useFiducialMarkers
-        ? "MANDATORY FOUR-CORNER SPATIAL ANCHORS: Image 1 contains 4 small solid neon calibration squares in its four corners (Top-Left RED #FF1428, Top-Right GREEN #14E628, Bottom-Left BLUE #1450FF, Bottom-Right MAGENTA #FF14E6). You MUST PRESERVE all 4 corner neon squares untouched at their EXACT original corner positions and sizes! Keep ONLY those 4 corner squares PLUS the single requested Live2D layer; erase everything else between them. Preserving these 4 corner anchors locks the full canvas frame so the extracted part NEVER zooms or shifts."
+      // Concise 5-part positive-first Live2D PSD extraction prompt (avoids verbose negative triggers)
+      const bgLine =
+        effectiveBackdrop === "transparent"
+          ? "Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges."
+          : effectiveBackdrop === "chroma_green"
+            ? "Background: flat solid pure chroma-key green (#00FF00) outside the kept part, zero shadows or gradients."
+            : "Background: flat solid pure white (#FFFFFF) outside the kept part, crisp anti-aliased edges.";
+
+      const fiducialLine = useFiducialMarkers
+        ? "Keep the 4 small solid neon corner calibration squares untouched in the 4 corners."
         : "";
 
-      const bgRule = transparentBg
-        ? "ERASE everything outside the requested part (and the 4 corner calibration squares if present) in-place to TRUE PNG alpha=0 transparency. STRICTLY FORBIDDEN: NEVER draw, paint, or simulate a gray-and-white / light-gray checkerboard transparency grid pattern! No white background, no drop shadow, and no stray pixels."
-        : "ERASE everything outside the requested part (and the 4 corner calibration squares if present) in-place to a flat solid pure white (#FFFFFF) background with crisp anti-aliased edges and zero cast shadows. NEVER draw a checkerboard pattern.";
-
       const prompt = [
-        "Role: You are a senior Live2D Cubism PSD layer-separation & occlusion-inpainting artist.",
-        `Single Preservation Target: Extract ONLY the single Live2D layer "${layerName}" from Image 1.`,
-        `Detailed Extraction, Exclusions & Inpainting Specification: ${instruction}`,
-        framingRule,
-        fiducialRule,
-        "Non-Negotiable Output Rules:",
-        `1. ${bgRule}`,
-        "2. Preserve exact 1:1 pixel registration, lineart weight, and shading with Image 1 everywhere the part is visible, and seamlessly inpaint ONLY the small occluded areas directly behind overlapping parts so Live2D deformation never exposes holes.",
-        "3. Strictly honor every explicit exclusion (do NOT leave stray hair, neck, adjacent limbs, or solid shoe insoles covering the ankle).",
-        "4. Never enlarge, re-center, shift, or alter the aspect ratio of the part.",
+        "Role: Live2D Cubism PSD layer-separation artist.",
+        `Extract ONLY the single layer "${layerName}" from Image 1.`,
+        instruction,
+        "Seamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.",
+        `Lock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). ${bgLine}`,
+        fiducialLine,
       ]
         .filter(Boolean)
         .join("\n");
 
-      // Avoid passing a 2:3 full-body referenceImage alongside a 1:1 local crop, which can cause
-      // image-editing models to shift or rescale small parts (eyelashes/mouth/brows/shoes).
       const refs = !isCroppedFace && referenceImage ? [sourceImage, referenceImage] : [sourceImage];
       const result = await generateImageWithProvider({
         provider,
-        model: model || "gemini-2.5-flash-image",
+        model: model || "gemini-nano-banana-3",
         prompt,
         references: refs,
         aspectRatio: aspectRatio || (isCroppedFace ? "1:1" : "2:3"),
         imageSize,
-        transparentBg: Boolean(transparentBg),
+        transparentBg: effectiveBackdrop === "transparent",
         thinkingLevel: "HIGH",
       });
-      res.json(result);
+      res.json({
+        ...result,
+        matteMode: effectiveBackdrop === "chroma_green" ? "chroma_green" : "white",
+      });
     } catch (err) {
       console.error("[/api/extract-layer] error:", err);
       const formatted = formatError(err);

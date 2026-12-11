@@ -40,6 +40,7 @@ import {
 } from "./services/transport";
 import {
   alignAndStripFiducialMarkers,
+  alignLayerByEdgeCorrelation,
   detectFakeCheckerboard,
   loadImage,
   prepareSourceImageForApi,
@@ -563,6 +564,7 @@ export function App() {
           canvasHeight: canvasSize.height,
           parentCropRegion: parent.useLocalCrop ? parent.cropRegion : undefined,
           removeWhiteBg: parent.removeWhiteBg,
+          matteMode: parent.matteMode || "white",
           matteThreshold: parent.matteThreshold,
         });
       }
@@ -570,7 +572,7 @@ export function App() {
     return sourceImageUrl!;
   };
 
-  const runFiducialExtraction = async (options: {
+  const runGuidedLayerExtraction = async (options: {
     baseSourceUrl: string;
     layerName: string;
     instruction: string;
@@ -579,30 +581,38 @@ export function App() {
     aspectRatio?: string;
     providerSlot: number;
   }) => {
-    const prepared = await prepareSourceImageWithFiducials(options.baseSourceUrl, {
-      cropRegion: options.useLocalCrop ? options.cropRegion : undefined,
-      maxEdge: options.useLocalCrop ? 1024 : 1536,
-    });
+    const useFiducials = Boolean(settings.useFiducialMarkers);
+    const cropRegion = options.useLocalCrop ? options.cropRegion : undefined;
+    const maxEdge = options.useLocalCrop ? 1024 : 1536;
 
-    let bestAligned: Awaited<ReturnType<typeof alignAndStripFiducialMarkers>> | null = null;
+    const prepared = useFiducials
+      ? await prepareSourceImageWithFiducials(options.baseSourceUrl, { cropRegion, maxEdge })
+      : {
+          dataUrl: await prepareSourceImageForApi(options.baseSourceUrl, { cropRegion, maxEdge }),
+          geometry: null,
+        };
+
+    let bestDataUrl: string | null = null;
+    let bestSummary = "";
+    let bestFiducialCount = -1;
     let autoMatteRecommended = !settings.transparentBg;
-    let forceWhiteFallback = false;
+    let resolvedMatteMode: "white" | "chroma_green" = settings.transparentBg ? "white" : "chroma_green";
+    let forceChromaFallback = false;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const useTransparent = forceWhiteFallback ? false : settings.transparentBg;
+    const maxAttempts = useFiducials ? 3 : 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const useTransparent = forceChromaFallback ? false : settings.transparentBg;
       const result = await workshopTransport.extractLayer(
         {
           sourceImage: prepared.dataUrl,
           layerName: options.layerName,
-          instruction:
-            attempt === 0
-              ? options.instruction
-              : `${options.instruction}\nIMPORTANT: Keep all 4 neon corner calibration squares intact in the 4 corners, do NOT zoom or crop, and NEVER paint a fake gray-and-white checkerboard background.`,
+          instruction: options.instruction,
           aspectRatio: options.aspectRatio || (options.useLocalCrop ? "1:1" : "2:3"),
           imageSize: settings.imageSize,
           isCroppedFace: options.useLocalCrop,
-          useFiducialMarkers: true,
+          useFiducialMarkers: useFiducials,
           transparentBgOverride: useTransparent,
+          backdropMode: useTransparent ? "transparent" : "chroma_green",
         },
         settings,
         options.providerSlot + attempt,
@@ -611,26 +621,46 @@ export function App() {
       if (useTransparent) {
         const chk = await detectFakeCheckerboard(result.imageDataUrl);
         if (chk.isFakeCheckerboard) {
-          forceWhiteFallback = true;
+          forceChromaFallback = true;
           continue;
         }
       }
 
-      const aligned = await alignAndStripFiducialMarkers(result.imageDataUrl, prepared.geometry);
-      autoMatteRecommended = forceWhiteFallback ? true : result.autoMatteRecommended;
-      if (!bestAligned || aligned.detectedCount > bestAligned.detectedCount) {
-        bestAligned = aligned;
+      autoMatteRecommended = forceChromaFallback ? true : result.autoMatteRecommended;
+      resolvedMatteMode = forceChromaFallback
+        ? "chroma_green"
+        : result.matteMode || (useTransparent ? "white" : "chroma_green");
+
+      if (useFiducials && prepared.geometry) {
+        const aligned = await alignAndStripFiducialMarkers(result.imageDataUrl, prepared.geometry);
+        if (aligned.detectedCount > bestFiducialCount) {
+          bestFiducialCount = aligned.detectedCount;
+          bestDataUrl = aligned.alignedDataUrl;
+          bestSummary = aligned.summary;
+        }
+        if (aligned.detectedCount >= 2) break;
+      } else {
+        // Default clean path: translation-only edge cross-correlation (zero fiducials, zero scaling blur)
+        const aligned = await alignLayerByEdgeCorrelation(
+          result.imageDataUrl,
+          options.baseSourceUrl,
+          { cropRegion },
+        );
+        bestDataUrl = aligned.alignedDataUrl;
+        bestSummary = aligned.summary;
+        break;
       }
-      if (aligned.detectedCount >= 2) break;
     }
 
-    if (!bestAligned) {
+    if (!bestDataUrl) {
       throw new Error("拆层未返回有效图像");
     }
     return {
-      aligned: bestAligned,
+      alignedDataUrl: bestDataUrl,
+      summary: bestSummary,
       autoMatteRecommended,
-      usedWhiteFallback: forceWhiteFallback,
+      matteMode: resolvedMatteMode,
+      usedChromaFallback: forceChromaFallback,
     };
   };
 
@@ -655,36 +685,38 @@ export function App() {
     }
     try {
       const effectiveSource = await resolveSourceUrlForLayer(layer);
-      const { aligned, autoMatteRecommended, usedWhiteFallback } = await runFiducialExtraction({
-        baseSourceUrl: effectiveSource,
-        layerName: layer.name,
-        instruction: layer.prompt,
-        useLocalCrop: Boolean(layer.useLocalCrop),
-        cropRegion: layer.cropRegion,
-        aspectRatio: layer.aspectRatio,
-        providerSlot,
-      });
+      const { alignedDataUrl, summary, autoMatteRecommended, matteMode, usedChromaFallback } =
+        await runGuidedLayerExtraction({
+          baseSourceUrl: effectiveSource,
+          layerName: layer.name,
+          instruction: layer.prompt,
+          useLocalCrop: Boolean(layer.useLocalCrop),
+          cropRegion: layer.cropRegion,
+          aspectRatio: layer.aspectRatio,
+          providerSlot,
+        });
 
       handleUpdateLayer(layerId, {
-        imageUrl: aligned.alignedDataUrl,
+        imageUrl: alignedDataUrl,
         status: "done",
         errorMessage: undefined,
         removeWhiteBg: autoMatteRecommended,
+        matteMode,
       });
       const sec = Number(((Date.now() - started) / 1000).toFixed(1));
-      const fallbackNote = usedWhiteFallback ? " · 已拦截伪棋盘格并改用纯白抠底" : "";
+      const fallbackNote = usedChromaFallback ? " · 已自动切换绿幕色度抠图" : "";
       if (cardId) {
         updateWorkflowCard(cardId, (m) => ({
           ...m,
           status: "done",
           durationSec: sec,
-          text: `已完成「${layer.name}」提取（${sec}s · ${aligned.summary}${fallbackNote}）。`,
+          text: `已完成「${layer.name}」提取（${sec}s · ${summary}${fallbackNote}）。`,
           steps: [
             {
               id: layer.id,
               label: layer.name,
               status: "done",
-              detail: `${sec}s · ${aligned.summary}${fallbackNote}`,
+              detail: `${sec}s · ${summary}${fallbackNote}`,
             },
           ],
         }));
@@ -739,69 +771,37 @@ export function App() {
         const pairTitle = `${leftCharLayer.name} AND ${rightCharLayer.name}`;
         switch (layer.role) {
           case "eyelash":
-            return [
-              `Extract BOTH the LEFT and RIGHT complete upper and lower eyelashes AND thin upper eyelid creases TOGETHER (${pairTitle}) in one single image.`,
-              "Keep BOTH eyes' full upper lash arches, outer lash flicks, and delicate lower lash lines in their exact original pixel positions, line thickness, and color.",
-              "If bangs overlap part of an upper eyelash, reconstruct the continuous smooth eyelash curve cleanly underneath.",
-              "STRICTLY ERASE the colored irises, pupils, eye whites/sclera, specular highlights, eyebrows, skin, blush, nose, mouth, and ALL hair. Keep ONLY BOTH complete eyelashes + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT complete upper/lower eyelashes and thin upper eyelid creases TOGETHER (${pairTitle}). Smoothly complete any lash arc under overlapping bangs. Remove irises, pupils, sclera, highlights, eyebrows, skin, blush, nose, mouth, and hair.`;
           case "iris":
-            return [
-              `Extract BOTH the LEFT and RIGHT colored irises and dark pupils TOGETHER (${pairTitle}) in one single image.`,
-              "Keep BOTH irises in their exact original pixel positions, size, oval shape, gradient color, and shading (gently completing the very top iris curve behind the upper eyelash if occluded).",
-              "STRICTLY ERASE eyelashes, eyelid lines, eye whites/sclera, eyebrows, skin, blush, nose, mouth, and ALL hair. Keep ONLY BOTH irises + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT colored irises and pupils TOGETHER (${pairTitle}), gently completing the top iris edge behind the upper lash. Remove eyelashes, sclera, eyebrows, skin, blush, nose, mouth, and hair.`;
           case "eyewhite":
-            return [
-              `Extract BOTH the LEFT and RIGHT sclera / eye-white almond shapes TOGETHER (${pairTitle}) in one single image.`,
-              "Fill both eye sockets cleanly with matching soft white sclera and subtle top lid shadow behind where the irises sit, keeping exact original pixel positions and shapes.",
-              "STRICTLY ERASE eyelashes, irises, pupils, highlights, eyebrows, skin, blush, nose, mouth, and ALL hair. Keep ONLY BOTH eye whites + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT almond sclera / eye-white shapes TOGETHER (${pairTitle}) with subtle top lid shadow behind where the irises sit. Remove eyelashes, irises, pupils, highlights, eyebrows, skin, blush, nose, mouth, and hair.`;
           case "iris_highlight":
-            return [
-              `Extract ONLY BOTH the LEFT and RIGHT bright white specular eye catchlights / highlights inside the two eyes TOGETHER (${pairTitle}) in one single image.`,
-              "Keep BOTH eyes' catchlight dots and tiny lower rim reflections in their exact original pixel positions.",
-              "STRICTLY ERASE the irises, pupils, sclera, eyelashes, eyebrows, skin, hair, and everything else. Keep ONLY BOTH eyes' specular highlights + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract ONLY BOTH the LEFT and RIGHT bright white eye catchlights / specular highlights TOGETHER (${pairTitle}). Remove irises, pupils, sclera, eyelashes, eyebrows, skin, and hair.`;
           case "eyebrow":
-            return [
-              `Extract BOTH the LEFT and RIGHT eyebrows TOGETHER (${pairTitle}) in one single image.`,
-              "Keep BOTH thin anime eyebrow arcs in their exact original pixel positions, tilt, and color, smoothly completing any tiny segment occluded by front bangs.",
-              "STRICTLY ERASE ALL hair/bangs, eyelashes, eyes, skin, blush, nose, mouth, and everything else. Keep ONLY BOTH eyebrows + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT thin anime eyebrows TOGETHER (${pairTitle}), completing any tiny segment occluded by front bangs. Remove hair, eyelashes, eyes, skin, nose, and mouth.`;
           case "leg":
-            return [
-              `Extract BOTH the LEFT and RIGHT legs TOGETHER (${pairTitle}) in one single image, from the upper thighs under the skirt hem down to the ankles/feet (cleanly reconstructing the thigh tops occluded by the skirt).`,
-              "Keep BOTH legs in their exact original pixel positions, pose, crossed overlap, and shading.",
-              "STRICTLY ERASE the skirt, belt, shoes/footwear, hands, torso, hair, and everything else. Keep ONLY BOTH legs + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT legs TOGETHER (${pairTitle}) from upper thighs under the skirt hem to ankles, reconstructing occluded thigh tops cleanly. Remove skirt, belt, shoes, hands, torso, and hair.`;
           case "footwear":
-            return [
-              `Extract BOTH the LEFT and RIGHT shoes/footwear TOGETHER (${pairTitle}) in one single image.`,
-              "Keep BOTH shoes in their exact original pixel positions, buckles, and shading.",
-              "STRICTLY ERASE the legs/tights above the shoe openings, skirt, and everything else. Keep ONLY BOTH shoes + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT shoes/footwear TOGETHER (${pairTitle}) in exact original pixel positions. Remove legs/tights above the shoe openings and skirt.`;
           default:
-            return [
-              `Extract BOTH the LEFT and RIGHT "${layer.role}" parts TOGETHER in one single image (${pairTitle}) so both sides keep 100% matching scale, height, perspective, and style in their exact original pixel positions.`,
-              "Do NOT erase either the left or right side of this pair — BOTH sides must be completely preserved.",
-              "STRICTLY ERASE all unrelated body parts, hair, clothes, and background. Keep ONLY this symmetric pair + the 4 neon corner calibration squares.",
-            ].join("\n");
+            return `Extract BOTH the LEFT and RIGHT "${layer.role}" parts TOGETHER (${pairTitle}) keeping 100% matching scale, tilt, and original pixel positions. Remove all unrelated body parts, hair, clothes, and background.`;
         }
       };
       const pairedInstruction = buildPairedPrompt();
 
-      const { aligned, autoMatteRecommended, usedWhiteFallback } = await runFiducialExtraction({
-        baseSourceUrl: effectiveSource,
-        layerName: `${leftCharLayer.name}与${rightCharLayer.name}（成对）`,
-        instruction: pairedInstruction,
-        useLocalCrop: Boolean(layer.useLocalCrop),
-        cropRegion: layer.cropRegion,
-        aspectRatio: layer.aspectRatio,
-        providerSlot: 0,
-      });
+      const { alignedDataUrl, summary: alignSummary, autoMatteRecommended, matteMode, usedChromaFallback } =
+        await runGuidedLayerExtraction({
+          baseSourceUrl: effectiveSource,
+          layerName: `${leftCharLayer.name}与${rightCharLayer.name}（成对）`,
+          instruction: pairedInstruction,
+          useLocalCrop: Boolean(layer.useLocalCrop),
+          cropRegion: layer.cropRegion,
+          aspectRatio: layer.aspectRatio,
+          providerSlot: 0,
+        });
 
-      const split = await splitPairedImageAtMidline(aligned.alignedDataUrl);
+      const split = await splitPairedImageAtMidline(alignedDataUrl);
       // Remember character-perspective chirality:
       // viewer-LEFT half = character's RIGHT side (`rightCharLayer`)
       // viewer-RIGHT half = character's LEFT side (`leftCharLayer`)
@@ -810,6 +810,7 @@ export function App() {
         status: "done",
         errorMessage: undefined,
         removeWhiteBg: autoMatteRecommended,
+        matteMode,
         useLocalCrop: layer.useLocalCrop,
         cropRegion: layer.cropRegion,
       });
@@ -818,13 +819,14 @@ export function App() {
         status: "done",
         errorMessage: undefined,
         removeWhiteBg: autoMatteRecommended,
+        matteMode,
         useLocalCrop: layer.useLocalCrop,
         cropRegion: layer.cropRegion,
       });
 
       const sec = Number(((Date.now() - started) / 1000).toFixed(1));
-      const fallbackNote = usedWhiteFallback ? " · 已拦截伪棋盘格改用纯白抠底" : "";
-      const summary = `已完成成对提取并沿 x=${Math.round(split.splitXNorm * 100)}% 中线切分（${sec}s · ${aligned.summary}${fallbackNote}）。`;
+      const fallbackNote = usedChromaFallback ? " · 已切换绿幕色度抠图" : "";
+      const summary = `已完成成对提取并沿 x=${Math.round(split.splitXNorm * 100)}% 中线切分（${sec}s · ${alignSummary}${fallbackNote}）。`;
       updateWorkflowCard(cardId, (m) => ({
         ...m,
         status: "done",
@@ -835,7 +837,7 @@ export function App() {
             id: "pair",
             label: `${leftCharLayer.name} + ${rightCharLayer.name}`,
             status: "done",
-            detail: `${sec}s · 中线 ${Math.round(split.splitXNorm * 100)}% · ${aligned.summary}`,
+            detail: `${sec}s · 中线 ${Math.round(split.splitXNorm * 100)}% · ${alignSummary}`,
           },
         ],
       }));
@@ -854,8 +856,17 @@ export function App() {
     }
   };
 
-  const runBatchLayers = async (targetLayers: SplitLayer[]) => {
-    if (!sourceImageUrl || targetLayers.length === 0) return;
+  const runBatchLayers = async (rawTargetLayers: SplitLayer[]) => {
+    if (!sourceImageUrl || rawTargetLayers.length === 0) return;
+
+    // Two-stage parent checkpoint gate:
+    // If any pending Stage 1 coarse parent layers are checked alongside Stage 2 fine layers,
+    // extract ONLY the Stage 1 parents first and pause so the user can inspect them before burning Stage 2 calls.
+    const pendingParents = rawTargetLayers.filter((l) => l.isCoarseParent && !l.imageUrl);
+    const hasFineTargets = rawTargetLayers.some((l) => !l.isCoarseParent);
+    const isStage1Gate = pendingParents.length > 0 && hasFineTargets;
+    const targetLayers = isStage1Gate ? pendingParents : rawTargetLayers;
+
     cancelRef.current = false;
     setBatchRunning(true);
     setCopilotOpen(true);
@@ -863,8 +874,10 @@ export function App() {
     const workersCount = Math.max(1, Math.min(batchConcurrency, targetLayers.length));
     const poolSize = resolveSplitProvidersPool(settings).length;
     const cardId = startWorkflowCard(
-      `批量拆层 · 共 ${targetLayers.length} 层（${workersCount} 路并发${poolSize > 1 ? ` · ${poolSize} 账号轮询` : ""}）`,
-      `模型：${settings.splitRoute.model}`,
+      isStage1Gate
+        ? `阶段一 · 粗父层拆解（${targetLayers.length} 层 · 断点验收）`
+        : `批量拆层 · 共 ${targetLayers.length} 层（${workersCount} 路并发${poolSize > 1 ? ` · ${poolSize} 账号轮询` : ""}）`,
+      `模型：${settings.splitRoute.model}${settings.useFiducialMarkers ? " · 角标锁位" : " · 边缘纯平移对齐"}`,
       [],
     );
 
@@ -938,7 +951,9 @@ export function App() {
       .filter((s): s is CopilotStep => Boolean(s));
     const summary = cancelRef.current
       ? `已手动停止（成功 ${succeeded}/${targetLayers.length} 层，${totalSec}s）`
-      : `批量拆层结束（成功 ${succeeded}/${targetLayers.length} 层，${workersCount} 路并发共 ${totalSec}s）`;
+      : isStage1Gate
+        ? `阶段一粗父层已完成（${succeeded}/${targetLayers.length} 层，${totalSec}s）。请在左侧「00_Parents」单层 Alpha 检视无遮挡父层确认干净后，再次点击「批量拆层」放行阶段二细层！`
+        : `批量拆层结束（成功 ${succeeded}/${targetLayers.length} 层，${workersCount} 路并发共 ${totalSec}s）`;
     updateWorkflowCard(cardId, (m) => ({
       ...m,
       status: succeeded > 0 ? "done" : "error",

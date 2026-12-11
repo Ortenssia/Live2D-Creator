@@ -316,8 +316,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {/* Matting & Display */}
         <div className="rounded-xl border border-[#C4A265]/35 bg-[#FBF8F2]/75 p-3 flex flex-col gap-2.5">
-          <div className="text-[11px] font-bold text-[#4B3F46]">透明度与去白抠底</div>
-          <div className="flex items-center justify-between">
+          <div className="text-[11px] font-bold text-[#4B3F46]">透明度与自动抠底</div>
+          <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
               <input
                 type="checkbox"
@@ -325,10 +325,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 onChange={(e) => onUpdateLayer(layer.id, { removeWhiteBg: e.target.checked })}
                 className="accent-[#9C7A3F]"
               />
-              边缘保真去白底
+              启用纯底抠图
             </label>
             <span className="text-[10px] text-[#6C5F58]">阈值：{layer.matteThreshold}</span>
           </div>
+          {layer.removeWhiteBg && (
+            <div className="flex items-center gap-1.5">
+              <select
+                value={layer.matteMode || "white"}
+                onChange={(e) =>
+                  onUpdateLayer(layer.id, {
+                    matteMode: e.target.value as "white" | "chroma_green",
+                  })
+                }
+                className="rounded-lg border border-[#C4A265]/45 bg-white/90 px-2 py-1 text-[11px] flex-1"
+              >
+                <option value="chroma_green">绿幕色度抠图 (#00FF00 · 护银发/白衣)</option>
+                <option value="white">边缘保真去白底 (#FFFFFF)</option>
+              </select>
+            </div>
+          )}
           {layer.removeWhiteBg && (
             <input
               type="range"

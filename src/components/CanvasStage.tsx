@@ -9,6 +9,7 @@ import {
   Maximize2,
   ImagePlus,
   Bone,
+  Contrast,
 } from "lucide-react";
 import type {
   CanvasBackground,
@@ -60,6 +61,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           layer.imageUrl!,
           layer.removeWhiteBg,
           layer.matteThreshold,
+          layer.matteMode || "white",
         );
         return [layer.id, processed] as const;
       }),
@@ -77,9 +79,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const groupMap = new Map(groups.map((g, idx) => [g.id, { group: g, idx }]));
   const visibleReadyBottomToTop = [...layers]
     .filter((l) => {
-      if (!l.imageUrl || !l.visible) return false;
+      if (!l.imageUrl || !l.visible || l.isCoarseParent) return false;
       const g = groupMap.get(l.groupId)?.group;
-      if (g && !g.visible) return false;
+      if (g && (!g.visible || g.isParentGroup)) return false;
       return l.variantKind === "none" || l.variantKind === "blush";
     })
     .sort((a, b) => {
@@ -162,6 +164,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           {[
             { id: "composite", label: "合成预览", icon: Layers },
             { id: "compare", label: "原图对比", icon: SplitSquareHorizontal },
+            { id: "diff", label: "差值质检", icon: Contrast },
             { id: "grid", label: "切片网格", icon: Grid2X2 },
             { id: "alpha", label: "单层 Alpha", icon: ScanEye },
           ].map(({ id, label, icon: Icon }) => (
@@ -367,6 +370,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     />
                   </div>
                 </>
+              ) : viewMode === "diff" && sourceImageUrl ? (
+                <div className="absolute inset-0 bg-black">
+                  <img
+                    src={sourceImageUrl}
+                    alt="Original Reference"
+                    className="w-full h-full object-contain select-none pointer-events-none"
+                  />
+                  <div
+                    className="absolute inset-0"
+                    style={{ mixBlendMode: "difference" }}
+                  >
+                    {renderCompositeLayers()}
+                  </div>
+                </div>
               ) : (
                 renderCompositeLayers()
               )}
@@ -403,6 +420,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   className="w-48 accent-[#C4A265]"
                 />
                 <span>合成 ({compareSplit}%)</span>
+              </div>
+            )}
+
+            {viewMode === "diff" && (
+              <div className="text-[11px] text-[#E8C984] bg-[#241E2B]/90 border border-[#C4A265]/40 px-3 py-1 rounded-full">
+                差值热力图质检（mix-blend-mode: difference）：纯黑 = 与原图完全重合 · 发亮处 = 偏移、缺层、串色或多余噪点
               </div>
             )}
 

@@ -67,6 +67,7 @@ export type AvatarDeformer =
     };
 
 export type VariantKind = "none" | "mouth" | "eye" | "blush";
+export type MatteMode = "white" | "chroma_green";
 
 export interface CropRegion {
   x: number;
@@ -82,6 +83,8 @@ export interface LayerGroup {
   description: string;
   visible: boolean;
   expanded: boolean;
+  /** True for Stage 1 coarse parent group (hidden from composite/export, feeds Stage 2 child layers). */
+  isParentGroup?: boolean;
   useLocalCrop?: boolean;
   cropRegion?: CropRegion;
   aspectRatio?: string;
@@ -101,8 +104,12 @@ export interface SplitLayer {
   visible: boolean;
   opacity: number;
   removeWhiteBg: boolean;
+  /** Keying color when removeWhiteBg is enabled ("chroma_green" protects silver hair/white shirts). */
+  matteMode?: MatteMode;
   matteThreshold: number;
   checkedForSplit: boolean;
+  /** True for Stage 1 coarse parent layers (de-occluded source for Stage 2 fine children). */
+  isCoarseParent?: boolean;
   useLocalCrop?: boolean;
   cropRegion?: CropRegion;
   aspectRatio?: string;
@@ -119,7 +126,7 @@ export interface SplitLayer {
   variantSlot?: string;
 }
 
-export type CanvasViewMode = "composite" | "compare" | "grid" | "alpha";
+export type CanvasViewMode = "composite" | "compare" | "diff" | "grid" | "alpha";
 export type CanvasBackground = "checker-dark" | "checker-light" | "obsidian" | "parchment";
 
 export type ImageResolutionOption = "auto" | "512px" | "1K" | "2K" | "4K";
@@ -155,6 +162,8 @@ export interface WorkshopSettings {
   splitPoolProviderIds?: string[];
   plannerRoute: TaskRoute;
   transparentBg: boolean;
+  /** Optional 4-corner neon calibration squares (default OFF; enable only if a layer zooms/drifts). */
+  useFiducialMarkers?: boolean;
   imageSize: ImageResolutionOption;
 }
 

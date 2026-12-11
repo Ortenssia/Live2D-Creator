@@ -9,6 +9,7 @@ import type {
   LabeledReferenceImage,
   LayerGroup,
   LibraryAsset,
+  MatteMode,
   RemoteModelInfo,
   RolledPromptIdea,
   SplitLayer,
@@ -18,6 +19,7 @@ import type {
 } from "../types";
 import { DEFAULT_FACE_CROP, defaultSemanticsForRole, slugify } from "../data/presets";
 import {
+  GEMINI_CURATED_MODELS,
   PROVIDER_PRESETS,
   VERTEX_CURATED_MODELS,
   normalizeImageSizeForModel,
@@ -34,7 +36,7 @@ function createDefaultProviders(): ApiProviderConfig[] {
       protocol: "gemini",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
       apiKey: "",
-      cachedModels: [],
+      cachedModels: [...GEMINI_CURATED_MODELS],
     },
     {
       id: "gcp_vertex",
@@ -49,11 +51,12 @@ function createDefaultProviders(): ApiProviderConfig[] {
 
 export const DEFAULT_WORKSHOP_SETTINGS: WorkshopSettings = {
   providers: createDefaultProviders(),
-  generateRoute: { providerId: "google_aistudio", model: "gemini-2.5-flash-image" },
-  splitRoute: { providerId: "google_aistudio", model: "gemini-2.5-flash-image" },
+  generateRoute: { providerId: "google_aistudio", model: "gemini-nano-banana-3" },
+  splitRoute: { providerId: "google_aistudio", model: "gemini-nano-banana-3" },
   plannerRoute: { providerId: "google_aistudio", model: "gemini-2.5-flash" },
-  transparentBg: false,
-  imageSize: "auto",
+  transparentBg: true,
+  useFiducialMarkers: false,
+  imageSize: "2K",
 };
 
 export function findProviderForRoute(
@@ -114,6 +117,7 @@ export function normalizeLoadedSettings(parsed: any): WorkshopSettings | null {
     splitPoolProviderIds: validPool,
     plannerRoute,
     transparentBg: Boolean(parsed.transparentBg),
+    useFiducialMarkers: Boolean(parsed.useFiducialMarkers),
     imageSize: normalizeImageSizeForModel(splitRoute.model, parsed.imageSize || "auto"),
   };
 }
@@ -231,6 +235,7 @@ export interface ExtractLayerRequest {
   isCroppedFace?: boolean;
   useFiducialMarkers?: boolean;
   transparentBgOverride?: boolean;
+  backdropMode?: "transparent" | "chroma_green" | "white";
 }
 
 const VALID_ROLES = new Set<AvatarRole>([
@@ -262,14 +267,19 @@ function normalizePlannedPayload(raw: any): { groups: LayerGroup[]; layers: Spli
     while (usedGroupIds.has(gid)) gid = `${gid}_${gIdx + 1}`;
     usedGroupIds.add(gid);
 
-    const isFaceGroup = Boolean(rg?.useLocalCrop) || /face|head|五官|脸/.test(String(rg?.name || ""));
+    const isParentGroup =
+      Boolean(rg?.isParentGroup) || /00_parent|粗父层|parent/i.test(`${rg?.id || ""} ${rg?.name || ""}`);
+    const isFaceGroup =
+      !isParentGroup &&
+      (Boolean(rg?.useLocalCrop) || /face|head|五官|脸/.test(String(rg?.name || "")));
     groups.push({
       id: gid,
       name: String(rg?.name || `分组 ${gIdx + 1}`),
       psdFolderName: String(rg?.psdFolderName || `${String(gIdx + 1).padStart(2, "0")}_${gid}`),
       description: String(rg?.description || ""),
-      visible: true,
+      visible: !isParentGroup,
       expanded: gIdx < 2,
+      isParentGroup,
       useLocalCrop: isFaceGroup,
       cropRegion: isFaceGroup ? DEFAULT_FACE_CROP : undefined,
       aspectRatio: isFaceGroup ? "1:1" : "2:3",
@@ -292,6 +302,25 @@ function normalizePlannedPayload(raw: any): { groups: LayerGroup[]; layers: Spli
       }
       usedLayerIds.add(lid);
 
+      const isCoarseParent = isParentGroup || Boolean(rl?.isCoarseParent);
+      const hasCustomCrop =
+        rl?.cropRegion &&
+        typeof rl.cropRegion.x === "number" &&
+        typeof rl.cropRegion.y === "number" &&
+        typeof rl.cropRegion.w === "number" &&
+        typeof rl.cropRegion.h === "number";
+      const layerUseLocalCrop = !isCoarseParent && (Boolean(rl?.useLocalCrop) || isFaceGroup || hasCustomCrop);
+      const layerCropRegion = layerUseLocalCrop
+        ? hasCustomCrop
+          ? {
+              x: Math.max(0, Math.min(0.95, rl.cropRegion.x)),
+              y: Math.max(0, Math.min(0.95, rl.cropRegion.y)),
+              w: Math.max(0.05, Math.min(1, rl.cropRegion.w)),
+              h: Math.max(0.05, Math.min(1, rl.cropRegion.h)),
+            }
+          : DEFAULT_FACE_CROP
+        : undefined;
+
       layers.push({
         id: lid,
         groupId: gid,
@@ -302,14 +331,20 @@ function normalizePlannedPayload(raw: any): { groups: LayerGroup[]; layers: Spli
         ),
         status: "pending",
         imageUrl: null,
-        visible: true,
-        opacity: 100,
-        removeWhiteBg: true,
-        matteThreshold: 22,
+        visible: !isCoarseParent && role !== "blush",
+        opacity: role === "blush" ? 45 : 100,
+        removeWhiteBg: false,
+        matteMode: "chroma_green",
+        matteThreshold: 26,
         checkedForSplit: true,
-        useLocalCrop: isFaceGroup,
-        cropRegion: isFaceGroup ? DEFAULT_FACE_CROP : undefined,
-        aspectRatio: isFaceGroup ? "1:1" : "2:3",
+        isCoarseParent,
+        sourceLayerId:
+          typeof rl?.sourceLayerId === "string" && rl.sourceLayerId.trim()
+            ? slugify(rl.sourceLayerId, rl.sourceLayerId)
+            : undefined,
+        useLocalCrop: layerUseLocalCrop,
+        cropRegion: layerCropRegion,
+        aspectRatio: layerUseLocalCrop ? "1:1" : "2:3",
         role,
         side,
         bone,
@@ -484,7 +519,12 @@ class WebWorkshopTransport {
     req: ExtractLayerRequest,
     settings: WorkshopSettings,
     preferredProviderIndex = 0,
-  ): Promise<{ imageDataUrl: string; autoMatteRecommended: boolean; providerName?: string }> {
+  ): Promise<{
+    imageDataUrl: string;
+    autoMatteRecommended: boolean;
+    matteMode?: MatteMode;
+    providerName?: string;
+  }> {
     const pool = resolveSplitProvidersPool(settings);
     if (pool.length === 0) throw new Error("请先在「回路设定」中添加接口配置。");
 
@@ -517,6 +557,7 @@ class WebWorkshopTransport {
         return {
           imageDataUrl: data.imageDataUrl,
           autoMatteRecommended: Boolean(data.autoMatteRecommended),
+          matteMode: data.matteMode === "chroma_green" ? "chroma_green" : "white",
           providerName: provider.name,
         };
       }
