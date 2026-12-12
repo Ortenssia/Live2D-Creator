@@ -2,16 +2,21 @@ import { writePsd } from "ag-psd";
 import type { Layer, Psd } from "ag-psd";
 import JSZip from "jszip";
 import type {
+  AvatarBoneId,
+  AvatarDeformer,
+  AvatarHitZone,
   AvatarPackageMeta,
   AvatarRole,
   AvatarSide,
+  BlendMode,
+  CropRegion,
   DerivedBone,
   LayerGroup,
   SpatialValidationIssue,
   SplitLayer,
 } from "../types";
-import { slugify } from "../data/presets";
-import { renderLayerForExport, trimCanvasWithPadding } from "./imageProcessing";
+import { DEFAULT_FACE_CROP, defaultSemanticsForRole, slugify } from "../data/presets";
+import { loadImage, renderLayerForExport, trimCanvasWithPadding } from "./imageProcessing";
 
 const FACIAL_ROLES = new Set<AvatarRole>([
   "eyebrow",
@@ -652,4 +657,280 @@ export async function exportLayersAsZip(options: {
   const filename = `${slugify(avatarId, "avatar")}_layers_${readyLayers.length}pngs.zip`;
   triggerDownload(zipBlob, filename);
   return { exportedCount: readyLayers.length, filename };
+}
+
+async function placeTrimmedSpriteOnFullCanvas(
+  spriteBlob: Blob,
+  rect: [number, number, number, number],
+  canvasWidth: number,
+  canvasHeight: number,
+): Promise<string> {
+  const blobUrl = URL.createObjectURL(spriteBlob);
+  try {
+    const img = await loadImage(blobUrl);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvasWidth;
+    canvas.height = canvasHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法创建还原画布");
+    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+    ctx.drawImage(img, rect[0], rect[1], rect[2], rect[3]);
+    return canvas.toDataURL("image/png");
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+function groupInfoForImportedLayer(
+  rl: { role?: string; bone?: string; z_index?: number },
+  faceZ: number,
+  outfitMinZ: number,
+): { id: string; name: string; psdFolderName: string } {
+  const role = (rl?.role || "accessory") as AvatarRole;
+  const z = Number(rl?.z_index) || 0;
+  // Preserve true Z-order for accessories: head accessories above face belong with front hair;
+  // rear accessories below outfit/legs belong with back hair!
+  if (role === "accessory" || role === "prop") {
+    if (z > faceZ) {
+      return { id: "group-front-hair", name: "前发与头饰", psdFolderName: "01_Hair_Front" };
+    }
+    if (z < outfitMinZ) {
+      return { id: "group-back-hair", name: "后发大底", psdFolderName: "05_Hair_Back" };
+    }
+    return { id: "group-outfit", name: "服饰与饰品", psdFolderName: "03_Outfit" };
+  }
+  switch (role) {
+    case "headwear":
+    case "front_hair":
+      return { id: "group-front-hair", name: "前发与头饰", psdFolderName: "01_Hair_Front" };
+    case "eyebrow":
+    case "eyelash":
+    case "eyewhite":
+    case "iris":
+    case "iris_highlight":
+    case "nose":
+    case "mouth":
+    case "blush":
+    case "face":
+    case "ear":
+      return { id: "group-face", name: "头部与五官", psdFolderName: "02_Head_Face" };
+    case "topwear":
+    case "cloak":
+    case "sleeve":
+    case "skirt":
+      return { id: "group-outfit", name: "服饰与饰品", psdFolderName: "03_Outfit" };
+    case "neck":
+    case "torso":
+    case "arm":
+    case "leg":
+    case "footwear":
+      return { id: "group-body", name: "素体、四肢与鞋袜", psdFolderName: "04_Body_Limbs" };
+    case "back_hair":
+      return { id: "group-back-hair", name: "后发大底", psdFolderName: "05_Hair_Back" };
+  }
+}
+
+function normalizeImportedDeformer(raw: any, fallback: AvatarDeformer): AvatarDeformer {
+  if (!raw || typeof raw !== "object") return fallback;
+  if (raw.type === "none") return { type: "none" };
+  if (raw.type === "soft_strip" && typeof raw.channel === "string") {
+    return {
+      type: "soft_strip",
+      channel: raw.channel as any,
+      pin_top_v: typeof raw.pin_top_v === "number" ? raw.pin_top_v : 0.22,
+      sway_gain: typeof raw.sway_gain === "number" ? raw.sway_gain : 0.9,
+      flutter_gain: typeof raw.flutter_gain === "number" ? raw.flutter_gain : 0.65,
+    };
+  }
+  // Automatically convert legacy `soft_body` preset objects into elaina-rs canonical `soft_strip`
+  if (raw.type === "soft_body") {
+    const presetMap: Record<string, string> = {
+      hair_front: "hair_front",
+      hair_back: "hair_back",
+      skirt: "skirt",
+      cloak: "cloak",
+      sleeve: "sleeve",
+      ribbon: "ribbon",
+      headwear: "headwear",
+    };
+    const channel = (presetMap[String(raw.preset || "")] ||
+      (fallback.type === "soft_strip" ? fallback.channel : "hair_front")) as any;
+    return {
+      type: "soft_strip",
+      channel,
+      pin_top_v: typeof raw.anchorY === "number" ? Math.max(0.05, Math.min(0.85, raw.anchorY)) : 0.22,
+      sway_gain: typeof raw.sway === "number" ? raw.sway : 0.9,
+      flutter_gain: typeof raw.drag === "number" ? raw.drag : 0.65,
+    };
+  }
+  return fallback;
+}
+
+export async function importElainaAvatarZip(file: File): Promise<{
+  sourceImageUrl: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  groups: LayerGroup[];
+  layers: SplitLayer[];
+  headCropRegion: CropRegion;
+  meta: { id: string; displayName: string };
+}> {
+  const zip = await JSZip.loadAsync(file);
+  const manifestEntry =
+    zip.file("manifest.json") ||
+    Object.values(zip.files).find((f) => !f.dir && f.name.endsWith("/manifest.json"));
+  if (!manifestEntry) {
+    throw new Error("压缩包内未找到 manifest.json");
+  }
+  const prefix = manifestEntry.name.slice(0, manifestEntry.name.length - "manifest.json".length);
+  const manifest = JSON.parse(await manifestEntry.async("string"));
+  const canvasWidth = Number(manifest?.canvas?.width) || 1024;
+  const canvasHeight = Number(manifest?.canvas?.height) || 1536;
+
+  const readZipFile = (rel: string) => zip.file(`${prefix}${rel.replace(/^\/+/, "")}`);
+  const previewPath = String(manifest?.preview || "assets/preview.png");
+  const previewEntry = readZipFile(previewPath);
+  let sourceImageUrl = "";
+  if (previewEntry) {
+    const blob = await previewEntry.async("blob");
+    sourceImageUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("无法读取预览图"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  const rawLayers: any[] = Array.isArray(manifest?.rig?.layers) ? manifest.rig.layers : [];
+  // Top-most Z first for UI layer tree (reverse of bottom-to-top rig z_index)
+  const orderedTopToBottom = [...rawLayers].sort(
+    (a, b) => (Number(b?.z_index) || 0) - (Number(a?.z_index) || 0),
+  );
+
+  // Derive an exact 1:1 pixel-square head crop centered on the imported face layer
+  const faceRaw = rawLayers.find((l) => l?.role === "face" && Array.isArray(l?.rect));
+  let headCropRegion: CropRegion = DEFAULT_FACE_CROP;
+  if (faceRaw) {
+    const [fx, fy, fw, fh] = faceRaw.rect.map(Number);
+    const fcx = (fx + fw * 0.5) / canvasWidth;
+    const fcy = (fy + fh * 0.48) / canvasHeight;
+    const boxPx = Math.max(fw * 2.15, fh * 1.95, canvasWidth * 0.34);
+    const wNorm = Math.min(0.8, Math.max(0.28, boxPx / canvasWidth));
+    const hNorm = Math.min(0.8, (wNorm * canvasWidth) / canvasHeight);
+    headCropRegion = {
+      x: Number(Math.max(0, Math.min(1 - wNorm, fcx - wNorm * 0.5)).toFixed(4)),
+      y: Number(Math.max(0, Math.min(1 - hNorm, fcy - hNorm * 0.5)).toFixed(4)),
+      w: Number(wNorm.toFixed(4)),
+      h: Number(hNorm.toFixed(4)),
+    };
+  }
+
+  const groupMap = new Map<string, LayerGroup>();
+  const importedLayers: SplitLayer[] = [];
+  const faceZ = faceRaw ? Number(faceRaw.z_index) || 20 : 20;
+  const limbLayers = rawLayers.filter((l) =>
+    ["leg", "footwear", "arm", "neck", "torso"].includes(String(l?.role || "")),
+  );
+  const outfitMinZ =
+    limbLayers.length > 0
+      ? Math.min(...limbLayers.map((l) => Number(l?.z_index) || 0))
+      : 4;
+
+  for (const rl of orderedTopToBottom) {
+    const role = (rl?.role || "accessory") as AvatarRole;
+    const side = (rl?.side || "center") as AvatarSide;
+    const defaults = defaultSemanticsForRole(role, side);
+    const gInfo = groupInfoForImportedLayer(rl, faceZ, outfitMinZ);
+    if (!groupMap.has(gInfo.id)) {
+      groupMap.set(gInfo.id, {
+        id: gInfo.id,
+        name: gInfo.name,
+        psdFolderName: gInfo.psdFolderName,
+        description: `从装扮包导入（${manifest?.display_name || manifest?.id || "Avatar"}）`,
+        visible: true,
+        expanded: gInfo.id === "group-face",
+      });
+    }
+
+    const fileEntry = rl?.filename ? readZipFile(String(rl.filename)) : null;
+    const rect: [number, number, number, number] =
+      Array.isArray(rl?.rect) && rl.rect.length === 4
+        ? [Number(rl.rect[0]), Number(rl.rect[1]), Number(rl.rect[2]), Number(rl.rect[3])]
+        : [0, 0, canvasWidth, canvasHeight];
+
+    let dataUrl: string | null = null;
+    if (fileEntry) {
+      const spriteBlob = await fileEntry.async("blob");
+      dataUrl = await placeTrimmedSpriteOnFullCanvas(spriteBlob, rect, canvasWidth, canvasHeight);
+    }
+
+    const isBlush = role === "blush" || manifest?.variants?.blush?.layer_id === rl?.id;
+    importedLayers.push({
+      id: String(rl?.id || slugify(rl?.filename || "layer")),
+      groupId: gInfo.id,
+      name: String(rl?.id || "图层"),
+      psdName: String(rl?.id || "Layer"),
+      prompt: `Extract ONLY the ${rl?.id || role} layer cleanly.`,
+      status: dataUrl ? "done" : "pending",
+      imageUrl: dataUrl,
+      visible: rl?.visible !== false,
+      opacity: Math.round((typeof rl?.opacity === "number" ? rl.opacity : 1) * 100),
+      removeWhiteBg: false,
+      matteMode: "chroma_green",
+      matteThreshold: 22,
+      checkedForSplit: false,
+      useLocalCrop: false,
+      aspectRatio: "2:3",
+      role,
+      side,
+      bone: (rl?.bone || defaults.bone) as AvatarBoneId,
+      hitZone: (rl?.hit_zone || defaults.hitZone) as AvatarHitZone,
+      depth: typeof rl?.depth === "number" ? rl.depth : defaults.depth,
+      blendMode: (rl?.blend_mode || "normal") as BlendMode,
+      deformer: normalizeImportedDeformer(rl?.deformer, defaults.deformer),
+      variantKind: isBlush ? "blush" : "none",
+    });
+  }
+
+  // Sort groups in canonical top-to-bottom visual order
+  const canonicalOrder = [
+    "group-front-hair",
+    "group-face",
+    "group-outfit",
+    "group-body",
+    "group-back-hair",
+  ];
+  const groups = Array.from(groupMap.values()).sort(
+    (a, b) => canonicalOrder.indexOf(a.id) - canonicalOrder.indexOf(b.id),
+  );
+
+  // Fallback preview synthesis if preview.png was missing
+  if (!sourceImageUrl && importedLayers.some((l) => l.imageUrl)) {
+    const c = document.createElement("canvas");
+    c.width = canvasWidth;
+    c.height = canvasHeight;
+    const ctx = c.getContext("2d")!;
+    for (const l of [...importedLayers].reverse()) {
+      if (!l.imageUrl || !l.visible) continue;
+      const im = await loadImage(l.imageUrl);
+      ctx.save();
+      ctx.globalAlpha = l.opacity / 100;
+      ctx.drawImage(im, 0, 0, canvasWidth, canvasHeight);
+      ctx.restore();
+    }
+    sourceImageUrl = c.toDataURL("image/png");
+  }
+
+  return {
+    sourceImageUrl,
+    canvasWidth,
+    canvasHeight,
+    groups,
+    layers: importedLayers,
+    headCropRegion,
+    meta: {
+      id: String(manifest?.id || "imported_avatar"),
+      displayName: String(manifest?.display_name || manifest?.id || "导入装扮"),
+    },
+  };
 }

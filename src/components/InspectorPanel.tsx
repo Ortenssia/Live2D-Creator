@@ -92,17 +92,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const oppositeSide: AvatarSide | null =
     layer.side === "left" ? "right" : layer.side === "right" ? "left" : null;
   const pairedSibling = oppositeSide
-    ? allLayers.find(
-        (other) =>
-          other.id !== layer.id &&
+    ? allLayers.find((other) => {
+        if (other.id === layer.id || other.side !== oppositeSide) return false;
+        if (layer.variantKind === "eye") {
+          return other.variantKind === "eye" && other.variantSlot === layer.variantSlot;
+        }
+        return (
+          other.variantKind === layer.variantKind &&
           other.role === layer.role &&
-          other.side === oppositeSide &&
-          other.groupId === layer.groupId,
-      ) ||
-      allLayers.find(
-        (other) =>
-          other.id !== layer.id && other.role === layer.role && other.side === oppositeSide,
-      )
+          other.groupId === layer.groupId
+        );
+      }) ||
+      allLayers.find((other) => {
+        if (other.id === layer.id || other.side !== oppositeSide) return false;
+        if (layer.variantKind === "eye") {
+          return other.variantKind === "eye" && other.variantSlot === layer.variantSlot;
+        }
+        return other.variantKind === layer.variantKind && other.role === layer.role;
+      })
     : undefined;
   const availableParents = allLayers.filter(
     (other) => other.id !== layer.id && Boolean(other.imageUrl),

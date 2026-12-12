@@ -23,10 +23,13 @@ import type {
   WorkshopSettings,
 } from "./types";
 import {
+  buildEyeVariantPairedPrompt,
+  createExpressionVariantGroups,
   createStandardTemplate,
   defaultSemanticsForRole,
   slugify,
 } from "./data/presets";
+import { importElainaAvatarZip } from "./utils/avatarExport";
 import {
   clearWorkspaceSnapshot,
   loadDiskWorkshopSettings,
@@ -542,6 +545,56 @@ export function App() {
     });
   };
 
+  const [preferredHeadCrop, setPreferredHeadCrop] = useState<SplitLayer["cropRegion"]>(undefined);
+
+  const handleImportAvatarZip = async (file: File) => {
+    try {
+      const imported = await importElainaAvatarZip(file);
+      setSourceImageUrl(imported.sourceImageUrl);
+      setCanvasSize({ width: imported.canvasWidth, height: imported.canvasHeight });
+      setGroups(imported.groups);
+      setLayers(imported.layers);
+      setSelectedLayerId(imported.layers[0]?.id ?? null);
+      setPreferredHeadCrop(imported.headCropRegion);
+      showNotice(
+        `已导入装扮包「${imported.meta.displayName}」（${imported.layers.length} 层，${imported.canvasWidth}×${imported.canvasHeight}）`,
+      );
+    } catch (err) {
+      showNotice(`装扮包导入失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleAddExpressionVariants = () => {
+    const faceLayer = layers.find((l) => l.role === "face" && l.useLocalCrop && l.cropRegion);
+    const headCrop = preferredHeadCrop || faceLayer?.cropRegion;
+    const pack = createExpressionVariantGroups(headCrop);
+
+    setGroups((prev) => {
+      const existing = new Set(prev.map((g) => g.id));
+      const toAdd = pack.groups.filter((g) => !existing.has(g.id));
+      if (toAdd.length === 0) return prev;
+      const faceIdx = prev.findIndex((g) => g.id.includes("face") || g.name.includes("五官"));
+      if (faceIdx >= 0) {
+        const copy = [...prev];
+        copy.splice(faceIdx + 1, 0, ...toAdd);
+        return copy;
+      }
+      return [...prev, ...toAdd];
+    });
+
+    setLayers((prev) => {
+      const existingIds = new Set(prev.map((l) => l.id));
+      const newVariants = pack.layers.filter((l) => !existingIds.has(l.id));
+      // Uncheck already-done base layers so user can click Batch Split once to generate ONLY the new variants
+      const baseUnchecked = prev.map((l) =>
+        l.imageUrl && l.variantKind === "none" ? { ...l, checkedForSplit: false } : l,
+      );
+      return [...baseUnchecked, ...newVariants];
+    });
+    setSelectedLayerId(pack.layers[0]?.id ?? null);
+    showNotice("已添加 8 个说话口型 + 4 组对称眼部表情差分（已自动勾选差分层，点击「批量拆层」即可自动成对生成）");
+  };
+
   const handleUploadLayerImage = async (layerId: string, file: File) => {
     try {
       const dataUrl = await readFileAsDataUrl(file);
@@ -732,6 +785,8 @@ export function App() {
           providerSlot,
           skipPixelLock:
             Boolean(layer.isCoarseParent) ||
+            layer.variantKind === "mouth" ||
+            layer.variantKind === "eye" ||
             ["face", "back_hair", "front_hair", "neck", "torso", "topwear", "leg"].includes(layer.role),
         });
 
@@ -795,20 +850,35 @@ export function App() {
     }
   };
 
-  const extractPairedLayersById = async (layerId: string): Promise<void> => {
+  const extractPairedLayersById = async (
+    layerId: string,
+    standalone = true,
+    providerSlot = 0,
+  ): Promise<void> => {
     const layer = layers.find((l) => l.id === layerId);
     if (!layer || !sourceImageUrl) return;
     const oppositeSide =
       layer.side === "left" ? "right" : layer.side === "right" ? "left" : null;
     if (!oppositeSide) return;
     const sibling =
-      layers.find(
-        (l) =>
-          l.id !== layer.id &&
+      layers.find((l) => {
+        if (l.id === layer.id || l.side !== oppositeSide) return false;
+        if (layer.variantKind === "eye") {
+          return l.variantKind === "eye" && l.variantSlot === layer.variantSlot;
+        }
+        return (
+          l.variantKind === layer.variantKind &&
           l.role === layer.role &&
-          l.side === oppositeSide &&
-          l.groupId === layer.groupId,
-      ) || layers.find((l) => l.id !== layer.id && l.role === layer.role && l.side === oppositeSide);
+          l.groupId === layer.groupId
+        );
+      }) ||
+      layers.find((l) => {
+        if (l.id === layer.id || l.side !== oppositeSide) return false;
+        if (layer.variantKind === "eye") {
+          return l.variantKind === "eye" && l.variantSlot === layer.variantSlot;
+        }
+        return l.variantKind === layer.variantKind && l.role === layer.role;
+      });
     if (!sibling) return;
 
     const leftCharLayer = layer.side === "left" ? layer : sibling;
@@ -817,16 +887,22 @@ export function App() {
 
     handleUpdateLayer(leftCharLayer.id, { status: "splitting", errorMessage: undefined });
     handleUpdateLayer(rightCharLayer.id, { status: "splitting", errorMessage: undefined });
-    setCopilotOpen(true);
-    const cardId = startWorkflowCard(
-      `成对提取 + 中线切分 · ${leftCharLayer.name} + ${rightCharLayer.name}`,
-      `一次成对提取左右对称部件并自动沿中线低谷切分...`,
-      [{ id: "pair", label: `${leftCharLayer.name} + ${rightCharLayer.name}`, status: "running" }],
-    );
+    let cardId: string | null = null;
+    if (standalone) {
+      setCopilotOpen(true);
+      cardId = startWorkflowCard(
+        `成对提取 + 中线切分 · ${leftCharLayer.name} + ${rightCharLayer.name}`,
+        `一次成对提取左右对称部件并自动沿中线低谷切分...`,
+        [{ id: "pair", label: `${leftCharLayer.name} + ${rightCharLayer.name}`, status: "running" }],
+      );
+    }
 
     try {
       const effectiveSource = await resolveSourceUrlForLayer(layer);
       const buildPairedPrompt = (): string => {
+        if (layer.variantKind === "eye" && layer.variantSlot) {
+          return buildEyeVariantPairedPrompt(layer.variantSlot);
+        }
         const pairTitle = `${leftCharLayer.name} AND ${rightCharLayer.name}`;
         switch (layer.role) {
           case "eyelash":
@@ -857,7 +933,8 @@ export function App() {
           useLocalCrop: Boolean(layer.useLocalCrop),
           cropRegion: layer.cropRegion,
           aspectRatio: layer.aspectRatio,
-          providerSlot: 0,
+          providerSlot,
+          skipPixelLock: layer.variantKind !== "none",
         });
 
       const split = await splitPairedImageAtMidline(alignedDataUrl, {
@@ -888,32 +965,41 @@ export function App() {
       const sec = Number(((Date.now() - started) / 1000).toFixed(1));
       const fallbackNote = usedChromaFallback ? " · 已切换绿幕色度抠图" : "";
       const summary = `已完成成对提取并沿 x=${Math.round(split.splitXNorm * 100)}% 中线切分（${sec}s · ${alignSummary}${fallbackNote}）。`;
-      updateWorkflowCard(cardId, (m) => ({
-        ...m,
-        status: "done",
-        durationSec: sec,
-        text: summary,
-        steps: [
-          {
-            id: "pair",
-            label: `${leftCharLayer.name} + ${rightCharLayer.name}`,
-            status: "done",
-            detail: `${sec}s · 中线 ${Math.round(split.splitXNorm * 100)}% · ${alignSummary}`,
-          },
-        ],
-      }));
-      showNotice(`成对提取并切分完成：${leftCharLayer.name} & ${rightCharLayer.name}`);
+      if (cardId) {
+        updateWorkflowCard(cardId, (m) => ({
+          ...m,
+          status: "done",
+          durationSec: sec,
+          text: summary,
+          steps: [
+            {
+              id: "pair",
+              label: `${leftCharLayer.name} + ${rightCharLayer.name}`,
+              status: "done",
+              detail: `${sec}s · 中线 ${Math.round(split.splitXNorm * 100)}% · ${alignSummary}`,
+            },
+          ],
+        }));
+      }
+      if (standalone) {
+        showNotice(`成对提取并切分完成：${leftCharLayer.name} & ${rightCharLayer.name}`);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       handleUpdateLayer(leftCharLayer.id, { status: "error", errorMessage: msg });
       handleUpdateLayer(rightCharLayer.id, { status: "error", errorMessage: msg });
-      updateWorkflowCard(cardId, (m) => ({
-        ...m,
-        status: "error",
-        text: `成对提取失败：${msg}`,
-        steps: [{ id: "pair", label: "成对提取失败", status: "error", detail: msg }],
-      }));
-      showNotice(`成对提取失败：${msg}`);
+      if (cardId) {
+        updateWorkflowCard(cardId, (m) => ({
+          ...m,
+          status: "error",
+          text: `成对提取失败：${msg}`,
+          steps: [{ id: "pair", label: "成对提取失败", status: "error", detail: msg }],
+        }));
+      }
+      if (standalone) {
+        showNotice(`成对提取失败：${msg}`);
+      }
+      throw err;
     }
   };
 
@@ -926,18 +1012,50 @@ export function App() {
     const pendingParents = rawTargetLayers.filter((l) => l.isCoarseParent && !l.imageUrl);
     const hasFineTargets = rawTargetLayers.some((l) => !l.isCoarseParent);
     const isStage1Gate = pendingParents.length > 0 && hasFineTargets;
-    const targetLayers = isStage1Gate ? pendingParents : rawTargetLayers;
+    const baseTargets = isStage1Gate ? pendingParents : rawTargetLayers;
+
+    // Collapse checked symmetric eye-variant pairs (left + right sharing variantSlot) into single paired jobs
+    type BatchJob = { id: string; label: string; kind: "single" | "paired"; primaryLayerId: string };
+    const jobs: BatchJob[] = [];
+    const consumedIds = new Set<string>();
+    for (const l of baseTargets) {
+      if (consumedIds.has(l.id)) continue;
+      if (l.variantKind === "eye" && l.variantSlot && (l.side === "left" || l.side === "right")) {
+        const oppSide = l.side === "left" ? "right" : "left";
+        const mate = baseTargets.find(
+          (o) =>
+            !consumedIds.has(o.id) &&
+            o.id !== l.id &&
+            o.variantKind === "eye" &&
+            o.variantSlot === l.variantSlot &&
+            o.side === oppSide,
+        );
+        if (mate) {
+          consumedIds.add(l.id);
+          consumedIds.add(mate.id);
+          jobs.push({
+            id: `pair_${l.variantSlot}`,
+            label: `${l.name} + ${mate.name}（成对）`,
+            kind: "paired",
+            primaryLayerId: l.id,
+          });
+          continue;
+        }
+      }
+      consumedIds.add(l.id);
+      jobs.push({ id: l.id, label: l.name, kind: "single", primaryLayerId: l.id });
+    }
 
     cancelRef.current = false;
     setBatchRunning(true);
     setCopilotOpen(true);
     const started = Date.now();
-    const workersCount = Math.max(1, Math.min(batchConcurrency, targetLayers.length));
+    const workersCount = Math.max(1, Math.min(batchConcurrency, jobs.length));
     const poolSize = resolveSplitProvidersPool(settings).length;
     const cardId = startWorkflowCard(
       isStage1Gate
-        ? `阶段一 · 粗父层拆解（${targetLayers.length} 层 · 断点验收）`
-        : `批量拆层 · 共 ${targetLayers.length} 层（${workersCount} 路并发${poolSize > 1 ? ` · ${poolSize} 账号轮询` : ""}）`,
+        ? `阶段一 · 粗父层拆解（${jobs.length} 层 · 断点验收）`
+        : `批量拆层 · 共 ${jobs.length} 项任务（${workersCount} 路并发${poolSize > 1 ? ` · ${poolSize} 账号轮询` : ""}）`,
       `模型：${settings.splitRoute.model}${settings.useFiducialMarkers ? " · 角标锁位" : " · 边缘纯平移对齐"}`,
       [],
     );
@@ -949,17 +1067,17 @@ export function App() {
     const activeNames = new Set<string>();
 
     const syncCard = () => {
-      const steps = targetLayers
-        .map((l) => stepById.get(l.id))
+      const steps = jobs
+        .map((j) => stepById.get(j.id))
         .filter((s): s is CopilotStep => Boolean(s));
       const runningPreview = Array.from(activeNames).slice(0, 2).join("、");
-      setBatchProgress(`${finished}/${targetLayers.length} (${workersCount}路)`);
+      setBatchProgress(`${finished}/${jobs.length} (${workersCount}路)`);
       updateWorkflowCard(cardId, (m) => ({
         ...m,
         text:
           activeNames.size > 0
-            ? `已完成 ${finished}/${targetLayers.length} · 并行拆分中（${activeNames.size} 路）：${runningPreview}${activeNames.size > 2 ? " 等" : ""}`
-            : `已完成 ${finished}/${targetLayers.length}`,
+            ? `已完成 ${finished}/${jobs.length} · 并行拆分中（${activeNames.size} 路）：${runningPreview}${activeNames.size > 2 ? " 等" : ""}`
+            : `已完成 ${finished}/${jobs.length}`,
         steps,
       }));
     };
@@ -967,35 +1085,39 @@ export function App() {
     const worker = async () => {
       while (!cancelRef.current) {
         const idx = nextIndex++;
-        if (idx >= targetLayers.length) break;
-        const layer = targetLayers[idx];
-        const layerStart = Date.now();
-        activeNames.add(layer.name);
-        stepById.set(layer.id, {
-          id: layer.id,
-          label: `(${idx + 1}/${targetLayers.length}) ${layer.name}`,
+        if (idx >= jobs.length) break;
+        const job = jobs[idx];
+        const jobStart = Date.now();
+        activeNames.add(job.label);
+        stepById.set(job.id, {
+          id: job.id,
+          label: `(${idx + 1}/${jobs.length}) ${job.label}`,
           status: "running",
         });
         syncCard();
 
         try {
-          await extractLayerById(layer.id, false, idx);
+          if (job.kind === "paired") {
+            await extractPairedLayersById(job.primaryLayerId, false, idx);
+          } else {
+            await extractLayerById(job.primaryLayerId, false, idx);
+          }
           succeeded += 1;
-          stepById.set(layer.id, {
-            id: layer.id,
-            label: `(${idx + 1}/${targetLayers.length}) ${layer.name}`,
+          stepById.set(job.id, {
+            id: job.id,
+            label: `(${idx + 1}/${jobs.length}) ${job.label}`,
             status: "done",
-            detail: `${((Date.now() - layerStart) / 1000).toFixed(1)}s`,
+            detail: `${((Date.now() - jobStart) / 1000).toFixed(1)}s`,
           });
         } catch (err) {
-          stepById.set(layer.id, {
-            id: layer.id,
-            label: `(${idx + 1}/${targetLayers.length}) ${layer.name}`,
+          stepById.set(job.id, {
+            id: job.id,
+            label: `(${idx + 1}/${jobs.length}) ${job.label}`,
             status: "error",
             detail: err instanceof Error ? err.message.slice(0, 60) : "失败",
           });
         } finally {
-          activeNames.delete(layer.name);
+          activeNames.delete(job.label);
           finished += 1;
           syncCard();
         }
@@ -1007,14 +1129,14 @@ export function App() {
     setBatchRunning(false);
     setBatchProgress("");
     const totalSec = Number(((Date.now() - started) / 1000).toFixed(1));
-    const finalSteps = targetLayers
-      .map((l) => stepById.get(l.id))
+    const finalSteps = jobs
+      .map((j) => stepById.get(j.id))
       .filter((s): s is CopilotStep => Boolean(s));
     const summary = cancelRef.current
-      ? `已手动停止（成功 ${succeeded}/${targetLayers.length} 层，${totalSec}s）`
+      ? `已手动停止（成功 ${succeeded}/${jobs.length} 项，${totalSec}s）`
       : isStage1Gate
-        ? `阶段一粗父层已完成（${succeeded}/${targetLayers.length} 层，${totalSec}s）。请在左侧「00_Parents」单层 Alpha 检视无遮挡父层确认干净后，再次点击「批量拆层」放行阶段二细层！`
-        : `批量拆层结束（成功 ${succeeded}/${targetLayers.length} 层，${workersCount} 路并发共 ${totalSec}s）`;
+        ? `阶段一粗父层已完成（${succeeded}/${jobs.length} 层，${totalSec}s）。请在左侧「00_Parents」单层 Alpha 检视无遮挡父层确认干净后，再次点击「批量拆层」放行阶段二细层！`
+        : `批量拆层结束（成功 ${succeeded}/${jobs.length} 项，${workersCount} 路并发共 ${totalSec}s）`;
     updateWorkflowCard(cardId, (m) => ({
       ...m,
       status: succeeded > 0 ? "done" : "error",
@@ -1289,6 +1411,8 @@ export function App() {
               busy={batchRunning}
               onUploadSourceImage={(f) => void handleUploadSourceImage(f)}
               onBatchImportPngs={(files) => void handleBatchImportPngs(files)}
+              onImportAvatarZip={(f) => void handleImportAvatarZip(f)}
+              onAddExpressionVariants={handleAddExpressionVariants}
               onPlanLayers={() => void handlePlanLayers()}
               onLoadTemplate={handleLoadTemplate}
               onAddGroup={handleAddGroup}

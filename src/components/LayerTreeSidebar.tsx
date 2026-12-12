@@ -17,6 +17,8 @@ import {
   ArrowDown,
   CheckCircle2,
   AlertCircle,
+  PackageOpen,
+  SmilePlus,
 } from "lucide-react";
 import type { LayerGroup, SplitLayer } from "../types";
 
@@ -30,6 +32,8 @@ interface LayerTreeSidebarProps {
   busy: boolean;
   onUploadSourceImage: (file: File) => void;
   onBatchImportPngs: (files: FileList) => void;
+  onImportAvatarZip?: (file: File) => void;
+  onAddExpressionVariants?: () => void;
   onPlanLayers: () => void;
   onLoadTemplate: () => void;
   onAddGroup: () => void;
@@ -58,6 +62,8 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
   busy,
   onUploadSourceImage,
   onBatchImportPngs,
+  onImportAvatarZip,
+  onAddExpressionVariants,
   onPlanLayers,
   onLoadTemplate,
   onAddGroup,
@@ -77,6 +83,7 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
 }) => {
   const sourceInputRef = useRef<HTMLInputElement | null>(null);
   const batchPngInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarZipInputRef = useRef<HTMLInputElement | null>(null);
   const doneCount = layers.filter((l) => Boolean(l.imageUrl)).length;
 
   return (
@@ -110,6 +117,17 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
           }}
           className="hidden"
         />
+        <input
+          ref={avatarZipInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f && onImportAvatarZip) onImportAvatarZip(f);
+          }}
+          className="hidden"
+        />
 
         <div className="flex gap-1.5">
           <button
@@ -125,11 +143,23 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
             onClick={() => batchPngInputRef.current?.click()}
             disabled={busy}
             title="一次多选导入多张已拆好的透明 PNG 到图层树"
-            className="flex items-center justify-center gap-1 rounded-xl border border-[#C4A265]/50 bg-[#FBF8F2] px-2.5 py-2 text-[11px] font-semibold hover:bg-[#EFE7D8]"
+            className="flex items-center justify-center gap-1 rounded-xl border border-[#C4A265]/50 bg-[#FBF8F2] px-2 py-2 text-[11px] font-semibold hover:bg-[#EFE7D8]"
           >
             <Upload className="w-3.5 h-3.5 text-[#9C7A3F]" />
-            批量 PNG
+            PNG
           </button>
+          {onImportAvatarZip && (
+            <button
+              type="button"
+              onClick={() => avatarZipInputRef.current?.click()}
+              disabled={busy}
+              title="导入已有 .elaina-avatar.zip 装扮包继续精修或补齐表情差分"
+              className="flex items-center justify-center gap-1 rounded-xl border border-[#C4A265]/50 bg-[#FBF8F2] px-2 py-2 text-[11px] font-semibold hover:bg-[#EFE7D8]"
+            >
+              <PackageOpen className="w-3.5 h-3.5 text-[#9C7A3F]" />
+              导入包
+            </button>
+          )}
         </div>
 
         <button
@@ -154,8 +184,20 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
             disabled={busy}
             className="flex-1 rounded-lg border border-[#C4A265]/40 bg-[#FBF8F2]/70 px-2 py-1.5 text-[11px] text-[#5C4E46] hover:bg-[#EFE7D8] disabled:opacity-45"
           >
-            载入标准基础模板
+            标准模板
           </button>
+          {onAddExpressionVariants && (
+            <button
+              type="button"
+              onClick={onAddExpressionVariants}
+              disabled={busy}
+              title="一键添加 8 个说话口型 + 4 组对称眼部表情差分分组（默认仅勾选差分层以便批量生成）"
+              className="flex items-center justify-center gap-1 rounded-lg border border-[#9C7A3F]/55 bg-[#C4A265]/18 px-2 py-1.5 text-[11px] font-semibold text-[#2A2233] hover:bg-[#C4A265]/30 disabled:opacity-45"
+            >
+              <SmilePlus className="w-3 h-3 text-[#7A5922]" />
+              补齐表情差分
+            </button>
+          )}
           <button
             type="button"
             onClick={onAddGroup}

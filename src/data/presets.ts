@@ -82,7 +82,193 @@ export const SOFT_CHANNEL_OPTIONS: Array<{ value: SoftStripChannel; label: strin
 ];
 
 export const MOUTH_VARIANT_SLOTS = ["a", "i", "u", "e", "o", "smile", "pout", "closed"];
-export const EYE_VARIANT_PRESETS = ["jitome", "star", "avert", "closed_smug"];
+export const EYE_VARIANT_PRESETS = ["jitome", "starry", "avert", "closed_smug"];
+
+export function buildEyeVariantPairedPrompt(slot: string): string {
+  switch (slot) {
+    case "jitome":
+      return [
+        "Locate BOTH eyes on the character's face in Image 1 at their EXACT original pixel positions and head tilt.",
+        "Replace BOTH eyes TOGETHER with a deadpan half-lidded anime 'jitome' (ジト目) expression: flat straight horizontal thick dark-brown upper eyelashes lowering over the upper third of both irises, keeping the exact same ash-violet-blue iris color, soft sclera, and delicate anime lineart.",
+        "Keep BOTH left and right eyes 100% symmetric in height, width, and gaze direction.",
+        "Erase all face skin, forehead, eyebrows, nose, mouth, blush, hair, and background so ONLY the two complete jitome eyes remain.",
+      ].join("\n");
+    case "starry":
+      return [
+        "Locate BOTH eyes on the character's face in Image 1 at their EXACT original pixel positions and head tilt.",
+        "Replace BOTH eyes TOGETHER with sparkling excited starry anime eyes: keep the exact same ash-violet-blue iris color, crisp dark-brown upper/lower eyelashes, and soft sclera, and add bright luminous white 4-point star catchlights with tiny shimmering sparkles inside BOTH pupils.",
+        "Keep BOTH left and right eyes 100% symmetric in size, sparkle placement, and gaze direction.",
+        "Erase all face skin, forehead, eyebrows, nose, mouth, blush, hair, and background so ONLY the two complete starry eyes remain.",
+      ].join("\n");
+    case "avert":
+      return [
+        "Locate BOTH eyes on the character's face in Image 1 at their EXACT original pixel positions and head tilt.",
+        "Replace BOTH eyes TOGETHER with a shy averted-gaze anime eye expression: keep the exact same upper/lower dark-brown eyelashes, sclera shape, and ash-violet-blue iris color, but shift BOTH irises gently to the viewer's left side looking slightly away in a bashful glance.",
+        "Keep BOTH left and right eyes 100% consistent in gaze direction, size, and anime lineart.",
+        "Erase all face skin, forehead, eyebrows, nose, mouth, blush, hair, and background so ONLY the two complete averted-gaze eyes remain.",
+      ].join("\n");
+    case "closed_smug":
+      return [
+        "Locate BOTH eyes on the character's face in Image 1 at their EXACT original pixel positions and head tilt.",
+        "Replace BOTH eyes TOGETHER with gently closed confident smiling/smug anime eye arcs: smooth graceful upward-curved dark-brown closed eyelash lines with tiny outer lash flicks and delicate upper eyelid crease lines (zero open sclera or iris visible).",
+        "Keep BOTH left and right closed eye arcs 100% symmetric in thickness, curvature, and head tilt.",
+        "Erase all face skin, forehead, eyebrows, nose, mouth, blush, hair, and background so ONLY the two complete closed smiling eye arcs remain.",
+      ].join("\n");
+    default:
+      return [
+        `Locate BOTH eyes on the character's face in Image 1 at their EXACT original pixel positions and replace BOTH eyes TOGETHER with the "${slot}" anime eye expression matching the original art style and head tilt.`,
+        "Erase all face skin, eyebrows, nose, mouth, blush, hair, and background so ONLY both complete eyes remain.",
+      ].join("\n");
+  }
+}
+
+export function createExpressionVariantGroups(
+  headCropRegion: CropRegion = DEFAULT_FACE_CROP,
+): { groups: LayerGroup[]; layers: SplitLayer[] } {
+  const groups: LayerGroup[] = [
+    {
+      id: "group-variants-mouth",
+      name: "02B · 口型差分 (8 口型)",
+      psdFolderName: "02B_Mouth_Variants",
+      description: "桌宠说话口型与情绪嘴型差分（默认隐藏，导出自动打包到 assets/mouth/*.png）。",
+      visible: false,
+      expanded: true,
+      useLocalCrop: true,
+      cropRegion: headCropRegion,
+      aspectRatio: "1:1",
+    },
+    {
+      id: "group-variants-eye",
+      name: "02C · 眼部表情差分 (4 组对称)",
+      psdFolderName: "02C_Eye_Variants",
+      description: "半眯眼/星星眼/移开视线/闭眼得意，支持成对提取并沿鼻梁中线自动切分（导出到 assets/eye/*.png）。",
+      visible: false,
+      expanded: true,
+      useLocalCrop: true,
+      cropRegion: headCropRegion,
+      aspectRatio: "1:1",
+    },
+  ];
+
+  const mouthSpecs: Array<{ slot: string; name: string; desc: string }> = [
+    {
+      slot: "a",
+      name: "口型·A (张口)",
+      desc: "a cute medium-open oval anime vowel 'A' speaking mouth with soft coral-pink interior, subtle lighter tongue tint, and delicate thin warm-brown lineart matching the original style",
+    },
+    {
+      slot: "i",
+      name: "口型·I (扁微笑)",
+      desc: "a gentle anime vowel 'I' speaking mouth with a slightly wide narrow horizontal opening showing a clean hint of white upper teeth and delicate thin warm-brown lineart",
+    },
+    {
+      slot: "u",
+      name: "口型·U (小圆口)",
+      desc: "a tiny rounded oval anime vowel 'U' speaking mouth with a small soft coral-pink interior and delicate thin warm-brown lineart",
+    },
+    {
+      slot: "e",
+      name: "口型·E (半开)",
+      desc: "a soft medium-wide semi-open anime vowel 'E' speaking mouth with soft coral-pink interior and delicate thin warm-brown lineart",
+    },
+    {
+      slot: "o",
+      name: "口型·O (竖圆口)",
+      desc: "a cute vertical-oval rounded anime vowel 'O' speaking mouth with soft coral-pink interior and delicate thin warm-brown lineart",
+    },
+    {
+      slot: "smile",
+      name: "口型·微笑",
+      desc: "a delicate gentle closed anime smile line with a subtle graceful upward curve matching the character's refined elegant personality and thin warm-brown lineart",
+    },
+    {
+      slot: "pout",
+      name: "口型·嘟嘴",
+      desc: "a subtle cute pouting/sulking closed anime mouth with a tiny slightly downward-curved thin warm-brown line matching the original style",
+    },
+    {
+      slot: "closed",
+      name: "口型·默认闭嘴",
+      desc: "the exact original understated closed neutral mouth line at the same pixel coordinate, preserving its crisp thin warm-brown stroke",
+    },
+  ];
+
+  const layers: SplitLayer[] = [];
+
+  for (const spec of mouthSpecs) {
+    layers.push(
+      makeLayer({
+        id: `mouth_${spec.slot}`,
+        groupId: "group-variants-mouth",
+        name: spec.name,
+        psdName: `Mouth_${spec.slot}`,
+        role: "mouth",
+        side: "center",
+        depth: 0.38,
+        visible: false,
+        removeWhiteBg: false,
+        matteMode: "chroma_green",
+        variantKind: "mouth",
+        variantSlot: spec.slot,
+        useLocalCrop: true,
+        cropRegion: headCropRegion,
+        aspectRatio: "1:1",
+        prompt: `Locate the EXACT pixel position of the existing small mouth on the lower face in Image 1. Replace ONLY that mouth with ${spec.desc}, keeping the EXACT SAME facial coordinate and proportional size. Erase all face skin, eyes, eyebrows, nose, blush, ears, hair, and background completely.`,
+      }),
+    );
+  }
+
+  const eyeSpecs: Array<{ slot: string; zh: string }> = [
+    { slot: "jitome", zh: "半眯眼" },
+    { slot: "starry", zh: "星星眼" },
+    { slot: "avert", zh: "移开视线" },
+    { slot: "closed_smug", zh: "闭眼得意" },
+  ];
+
+  for (const spec of eyeSpecs) {
+    const pairedPrompt = buildEyeVariantPairedPrompt(spec.slot);
+    layers.push(
+      makeLayer({
+        id: `eye_${spec.slot}_l`,
+        groupId: "group-variants-eye",
+        name: `${spec.zh}·左眼`,
+        psdName: `Eye_${spec.slot}_L`,
+        role: "eyelash",
+        side: "left",
+        depth: 0.35,
+        visible: false,
+        removeWhiteBg: false,
+        matteMode: "chroma_green",
+        variantKind: "eye",
+        variantSlot: spec.slot,
+        useLocalCrop: true,
+        cropRegion: headCropRegion,
+        aspectRatio: "1:1",
+        prompt: pairedPrompt,
+      }),
+      makeLayer({
+        id: `eye_${spec.slot}_r`,
+        groupId: "group-variants-eye",
+        name: `${spec.zh}·右眼`,
+        psdName: `Eye_${spec.slot}_R`,
+        role: "eyelash",
+        side: "right",
+        depth: 0.35,
+        visible: false,
+        removeWhiteBg: false,
+        matteMode: "chroma_green",
+        variantKind: "eye",
+        variantSlot: spec.slot,
+        useLocalCrop: true,
+        cropRegion: headCropRegion,
+        aspectRatio: "1:1",
+        prompt: pairedPrompt,
+      }),
+    );
+  }
+
+  return { groups, layers };
+}
 
 export function defaultSemanticsForRole(
   role: AvatarRole,
