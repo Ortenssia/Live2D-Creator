@@ -192,12 +192,16 @@ export function removeChromaGreenBackgroundOnCanvas(
     if (cy < height - 1) enqueue(curr + width);
   }
 
-  // Also clear enclosed pure-green holes (e.g. between arm and torso or inside shoe opening)
-  const strictInteriorDom = minGreenDominance + 22;
+  // Only clear enclosed holes that are unmistakably pure neon chroma-key green (#00FF00),
+  // protecting natural anime emerald eyes, jade gems, and green ribbons from accidental holes.
+  const strictInteriorDom = Math.max(125, minGreenDominance + 65);
   for (let i = 0; i < total; i++) {
     if (!isBg[i]) {
       const p = i * 4;
-      if (data[p + 3] >= 16 && data[p + 1] >= minGreenLevel + 15 && greenExcess(i) >= strictInteriorDom) {
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      if (data[p + 3] >= 16 && g >= 200 && r <= 75 && b <= 75 && g - Math.max(r, b) >= strictInteriorDom) {
         isBg[i] = 1;
       }
     }
@@ -207,15 +211,25 @@ export function removeChromaGreenBackgroundOnCanvas(
     if (isBg[i]) data[i * 4 + 3] = 0;
   }
 
-  // Soft anti-aliased fringe ramp + green spill desaturation along keyed edges
+  // Two-ring anti-aliased fringe ramp + green bounce-light despill along keyed edges
+  const ring1 = new Uint8Array(total);
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      if (isBg[idx]) continue;
+      if (isBg[idx - 1] || isBg[idx + 1] || isBg[idx - width] || isBg[idx + width]) {
+        ring1[idx] = 1;
+      }
+    }
+  }
+
   const spillRange = Math.max(24, minGreenDominance * 1.15);
   for (let y = 1; y < height - 1; y++) {
     const row = y * width;
     for (let x = 1; x < width - 1; x++) {
       const idx = row + x;
       if (isBg[idx]) continue;
-      const nearBg =
-        isBg[idx - 1] || isBg[idx + 1] || isBg[idx - width] || isBg[idx + width];
       const p = idx * 4;
       const r = data[p];
       const g = data[p + 1];
@@ -223,12 +237,18 @@ export function removeChromaGreenBackgroundOnCanvas(
       const maxRB = r > b ? r : b;
       const excess = g - maxRB;
 
-      if (nearBg && excess > 6) {
-        const factor = Math.max(0, Math.min(1, 1 - excess / spillRange));
-        data[p + 3] = Math.round(data[p + 3] * factor);
-        data[p + 1] = maxRB; // suppress green fringe spill cleanly
-      } else if (excess > 14 && nearBg) {
-        data[p + 1] = Math.round(maxRB + (g - maxRB) * 0.25);
+      if (ring1[idx]) {
+        if (excess > 6) {
+          const factor = Math.max(0, Math.min(1, 1 - excess / spillRange));
+          data[p + 3] = Math.round(data[p + 3] * factor);
+          data[p + 1] = maxRB; // remove immediate green fringe spill cleanly
+        }
+      } else if (
+        excess > 12 &&
+        (ring1[idx - 1] || ring1[idx + 1] || ring1[idx - width] || ring1[idx + width])
+      ) {
+        // Second-ring soft bounce-light despill without eroding alpha
+        data[p + 1] = Math.round(maxRB + excess * 0.25);
       }
     }
   }
@@ -665,7 +685,11 @@ export async function alignAndStripFiducialMarkers(
 export async function alignLayerByEdgeCorrelation(
   layerDataUrl: string,
   referenceSourceUrl: string,
-  options?: { cropRegion?: CropRegion; maxShiftRatio?: number },
+  options?: {
+    cropRegion?: CropRegion;
+    maxShiftRatio?: number;
+    matteBeforeAlign?: { mode: MatteMode; threshold?: number };
+  },
 ): Promise<{
   alignedDataUrl: string;
   shiftXPx: number;
@@ -687,7 +711,8 @@ export async function alignLayerByEdgeCorrelation(
   const extractEdges = (
     img: HTMLImageElement,
     crop?: CropRegion,
-  ): { edges: Float32Array; mask: Uint8Array } => {
+    matte?: { mode: MatteMode; threshold?: number },
+  ): { edges: Float32Array; mask: Uint8Array; rgba: Uint8ClampedArray } => {
     const c = document.createElement("canvas");
     c.width = sw;
     c.height = sh;
@@ -706,6 +731,9 @@ export async function alignLayerByEdgeCorrelation(
       );
     } else {
       ctx.drawImage(img, 0, 0, sw, sh);
+    }
+    if (matte) {
+      applyBackdropMatteOnCanvas(ctx, sw, sh, matte.mode, matte.threshold ?? 26);
     }
     const d = ctx.getImageData(0, 0, sw, sh).data;
     const lum = new Float32Array(sw * sh);
@@ -726,24 +754,35 @@ export async function alignLayerByEdgeCorrelation(
         edges[idx] = Math.hypot(gx, gy);
       }
     }
-    return { edges, mask };
+    return { edges, mask, rgba: d };
   };
 
-  const layerSample = extractEdges(layerImg);
+  const layerSample = extractEdges(layerImg, undefined, options?.matteBeforeAlign);
   const refSample = extractEdges(refImg, options?.cropRegion);
 
   // Collect active edge pixels on the extracted layer so search stays fast (<15ms)
-  const pts: Array<{ x: number; y: number; e: number }> = [];
+  const pts: Array<{ x: number; y: number; e: number; r: number; g: number; b: number }> = [];
+  let layerEnergy = 0;
   for (let y = 2; y < sh - 2; y++) {
     const row = y * sw;
     for (let x = 2; x < sw - 2; x++) {
       const idx = row + x;
       if (layerSample.mask[idx] && layerSample.edges[idx] > 18) {
-        pts.push({ x, y, e: layerSample.edges[idx] });
+        const p = idx * 4;
+        const e = layerSample.edges[idx];
+        layerEnergy += e * e;
+        pts.push({
+          x,
+          y,
+          e,
+          r: layerSample.rgba[p],
+          g: layerSample.rgba[p + 1],
+          b: layerSample.rgba[p + 2],
+        });
       }
     }
   }
-  if (pts.length < 25) {
+  if (pts.length < 25 || layerEnergy <= 1) {
     return {
       alignedDataUrl: layerDataUrl,
       shiftXPx: 0,
@@ -753,25 +792,42 @@ export async function alignLayerByEdgeCorrelation(
     };
   }
 
-  const maxSearch = Math.max(3, Math.min(10, Math.round((options?.maxShiftRatio ?? 0.025) * sw)));
+  const layerNorm = Math.sqrt(layerEnergy);
+  const maxSearchX = Math.max(6, Math.min(22, Math.round((options?.maxShiftRatio ?? 0.075) * sw)));
+  const maxSearchY = Math.max(6, Math.min(24, Math.round((options?.maxShiftRatio ?? 0.075) * sh)));
   const scoreShift = (dx: number, dy: number): number => {
     let sum = 0;
+    let refEnergy = 0;
     for (let i = 0; i < pts.length; i++) {
-      const nx = pts[i].x + dx;
-      const ny = pts[i].y + dy;
+      const pt = pts[i];
+      const nx = pt.x + dx;
+      const ny = pt.y + dy;
       if (nx >= 1 && nx < sw - 1 && ny >= 1 && ny < sh - 1) {
-        sum += pts[i].e * refSample.edges[ny * sw + nx];
+        const rIdx = ny * sw + nx;
+        const re = refSample.edges[rIdx];
+        refEnergy += re * re;
+        const rp = rIdx * 4;
+        const dr = pt.r - refSample.rgba[rp];
+        const dg = pt.g - refSample.rgba[rp + 1];
+        const db = pt.b - refSample.rgba[rp + 2];
+        // Color-consistency gate prevents pale hair / white fabric from snapping onto dark eyes or dark clothing
+        const colorWeight = 1 / (1 + (dr * dr + dg * dg + db * db) / 2200);
+        sum += pt.e * re * colorWeight;
       }
     }
-    return sum;
+    const ncc = sum / (layerNorm * Math.sqrt(refEnergy + 100));
+    const distPenalty = 1 / (1 + 0.0045 * Math.hypot(dx, dy));
+    return ncc * distPenalty;
   };
 
   const zeroScore = scoreShift(0, 0);
   let bestScore = zeroScore;
   let bestDx = 0;
   let bestDy = 0;
-  for (let dy = -maxSearch; dy <= maxSearch; dy++) {
-    for (let dx = -maxSearch; dx <= maxSearch; dx++) {
+
+  // Stage 1: Coarse scan (step 2) across full ±7.5% canvas range to catch larger drifts (e.g. bangs shifted down)
+  for (let dy = -maxSearchY; dy <= maxSearchY; dy += 2) {
+    for (let dx = -maxSearchX; dx <= maxSearchX; dx += 2) {
       if (dx === 0 && dy === 0) continue;
       const sc = scoreShift(dx, dy);
       if (sc > bestScore) {
@@ -782,7 +838,26 @@ export async function alignLayerByEdgeCorrelation(
     }
   }
 
-  // Only translate if correlation genuinely improves by >= 8% over (0, 0)
+  // Stage 2: Fine pixel refinement around coarse peak AND ±4px micro-neighborhood around (0, 0)
+  const refineCenters: Array<[number, number, number]> = [
+    [bestDx, bestDy, 2],
+    [0, 0, 4],
+  ];
+  for (const [cx, cy, rad] of refineCenters) {
+    for (let dy = Math.max(-maxSearchY, cy - rad); dy <= Math.min(maxSearchY, cy + rad); dy++) {
+      for (let dx = Math.max(-maxSearchX, cx - rad); dx <= Math.min(maxSearchX, cx + rad); dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const sc = scoreShift(dx, dy);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestDx = dx;
+          bestDy = dy;
+        }
+      }
+    }
+  }
+
+  // Only translate if regularized correlation genuinely improves by >= 8% over (0, 0)
   if ((bestDx === 0 && bestDy === 0) || bestScore < zeroScore * 1.08) {
     return {
       alignedDataUrl: layerDataUrl,
@@ -900,13 +975,205 @@ export async function detectFakeCheckerboard(
 }
 
 /**
+ * Checks whether an image returned under `transparentBg: true` actually failed to emit an alpha channel
+ * and instead returned a solid opaque white / chroma-green / flat backdrop.
+ */
+export async function inspectOpaqueBackdrop(imageDataUrl: string): Promise<{
+  isSolidOpaqueBorder: boolean;
+  detectedMatteMode: MatteMode | null;
+  borderOpaqueRatio: number;
+}> {
+  const img = await loadImage(imageDataUrl);
+  const w = Math.min(256, img.naturalWidth);
+  const h = Math.min(256, img.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return { isSolidOpaqueBorder: false, detectedMatteMode: null, borderOpaqueRatio: 0 };
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  let borderTotal = 0;
+  let borderOpaque = 0;
+  let borderWhite = 0;
+  let borderGreen = 0;
+
+  const samplePixel = (x: number, y: number) => {
+    const p = (y * w + x) * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const a = data[p + 3];
+    borderTotal++;
+    if (a > 220) {
+      borderOpaque++;
+      const minC = Math.min(r, g, b);
+      const maxC = Math.max(r, g, b);
+      if (minC >= 225 && maxC - minC <= 24) {
+        borderWhite++;
+      } else if (g >= 140 && g - Math.max(r, b) >= 48) {
+        borderGreen++;
+      }
+    }
+  };
+
+  for (let x = 0; x < w; x += 2) {
+    samplePixel(x, 0);
+    samplePixel(x, h - 1);
+  }
+  for (let y = 1; y < h - 1; y += 2) {
+    samplePixel(0, y);
+    samplePixel(w - 1, y);
+  }
+
+  const borderOpaqueRatio = borderOpaque / Math.max(1, borderTotal);
+  if (borderOpaqueRatio < 0.92) {
+    return { isSolidOpaqueBorder: false, detectedMatteMode: null, borderOpaqueRatio };
+  }
+  const whiteRatio = borderWhite / Math.max(1, borderOpaque);
+  const greenRatio = borderGreen / Math.max(1, borderOpaque);
+  const detectedMatteMode: MatteMode | null =
+    greenRatio >= 0.72 ? "chroma_green" : whiteRatio >= 0.72 ? "white" : null;
+  return { isSolidOpaqueBorder: true, detectedMatteMode, borderOpaqueRatio };
+}
+
+/**
+ * Color-similarity-gated lossless original pixel lock:
+ * Restores crisp original RGB pixels from the reference source wherever the extracted layer
+ * matches the original visible region (dist <= 22 => 100% original RGB; 22..42 => smooth blend),
+ * while leaving newly inpainted occluded areas and newly drawn expression variants 100% intact.
+ */
+export async function preserveVisibleOriginalPixels(
+  layerDataUrl: string,
+  referenceSourceUrl: string,
+  options?: { cropRegion?: CropRegion },
+): Promise<string> {
+  const [layerImg, refImg] = await Promise.all([
+    loadImage(layerDataUrl),
+    loadImage(referenceSourceUrl),
+  ]);
+  const w = layerImg.naturalWidth;
+  const h = layerImg.naturalHeight;
+
+  const layerCanvas = document.createElement("canvas");
+  layerCanvas.width = w;
+  layerCanvas.height = h;
+  const lctx = layerCanvas.getContext("2d");
+  if (!lctx) return layerDataUrl;
+  lctx.drawImage(layerImg, 0, 0);
+
+  const refCanvas = document.createElement("canvas");
+  refCanvas.width = w;
+  refCanvas.height = h;
+  const rctx = refCanvas.getContext("2d");
+  if (!rctx) return layerDataUrl;
+  rctx.imageSmoothingEnabled = true;
+  rctx.imageSmoothingQuality = "high";
+  if (options?.cropRegion) {
+    const cr = options.cropRegion;
+    rctx.drawImage(
+      refImg,
+      Math.round(cr.x * refImg.naturalWidth),
+      Math.round(cr.y * refImg.naturalHeight),
+      Math.max(1, Math.round(cr.w * refImg.naturalWidth)),
+      Math.max(1, Math.round(cr.h * refImg.naturalHeight)),
+      0,
+      0,
+      w,
+      h,
+    );
+  } else {
+    rctx.drawImage(refImg, 0, 0, w, h);
+  }
+
+  const lImgData = lctx.getImageData(0, 0, w, h);
+  const rData = rctx.getImageData(0, 0, w, h).data;
+  const lData = lImgData.data;
+
+  const total = w * h;
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    if (lData[p + 3] <= 24 || rData[p + 3] <= 220) continue;
+    const lr = lData[p];
+    const lg = lData[p + 1];
+    const lb = lData[p + 2];
+    const rr = rData[p];
+    const rg = rData[p + 1];
+    const rb = rData[p + 2];
+    const maxCh = Math.max(Math.abs(lr - rr), Math.abs(lg - rg), Math.abs(lb - rb));
+    // Chromaticity shift guard: prevents pale skin (#FCEBE6) from ghosting with silver hair (#ECEAF4) or white fabric
+    const chromaShift = Math.max(
+      Math.abs(lr - lb - (rr - rb)),
+      Math.abs(lr - lg - (rr - rg)),
+      Math.abs(lg - lb - (rg - rb)),
+    );
+    if (maxCh <= 8 && chromaShift <= 6) {
+      lData[p] = rr;
+      lData[p + 1] = rg;
+      lData[p + 2] = rb;
+    } else if (maxCh < 14 && chromaShift <= 10) {
+      const t = Math.min((14 - maxCh) / 6, (10 - chromaShift) / 4);
+      lData[p] = Math.round(lr * (1 - t) + rr * t);
+      lData[p + 1] = Math.round(lg * (1 - t) + rg * t);
+      lData[p + 2] = Math.round(lb * (1 - t) + rb * t);
+    }
+  }
+
+  lctx.putImageData(lImgData, 0, 0);
+  return layerCanvas.toDataURL("image/png");
+}
+
+/**
+ * Samples the 4 corners of a source illustration so Difference QA mode matches its backdrop color
+ * (canceling white or solid backgrounds cleanly to pure black).
+ */
+export async function sampleSourceBackdropColor(src: string): Promise<string> {
+  const img = await loadImage(src);
+  const w = Math.min(64, img.naturalWidth);
+  const h = Math.min(64, img.naturalHeight);
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  if (!ctx) return "#000000";
+  ctx.drawImage(img, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const corners = [
+    [1, 1],
+    [w - 2, 1],
+    [1, h - 2],
+    [w - 2, h - 2],
+  ];
+  let opaqueCount = 0;
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  for (const [cx, cy] of corners) {
+    const p = (Math.max(0, cy) * w + Math.max(0, cx)) * 4;
+    if (d[p + 3] > 200) {
+      opaqueCount++;
+      sr += d[p];
+      sg += d[p + 1];
+      sb += d[p + 2];
+    }
+  }
+  if (opaqueCount < 3) return "#000000";
+  return `rgb(${Math.round(sr / opaqueCount)}, ${Math.round(sg / opaqueCount)}, ${Math.round(sb / opaqueCount)})`;
+}
+
+/**
  * Split a paired symmetric extraction (both eyes/eyelashes/brows/irises/legs generated together)
  * cleanly into viewer-LEFT (character right) and viewer-RIGHT (character left) transparent PNGs
  * along the lowest-density vertical midline valley (nose bridge / center gap).
  */
 export async function splitPairedImageAtMidline(
   imageDataUrl: string,
-  options?: { splitXNorm?: number; searchRange?: [number, number] },
+  options?: {
+    splitXNorm?: number;
+    searchRange?: [number, number];
+    matteBeforeSplit?: { mode: MatteMode; threshold?: number };
+  },
 ): Promise<{
   viewerLeftDataUrl: string;
   viewerRightDataUrl: string;
@@ -921,7 +1188,25 @@ export async function splitPairedImageAtMidline(
   const sctx = srcCanvas.getContext("2d");
   if (!sctx) throw new Error("无法创建对称切分画布");
   sctx.drawImage(img, 0, 0);
-  const data = sctx.getImageData(0, 0, w, h).data;
+
+  let data: Uint8ClampedArray;
+  if (options?.matteBeforeSplit) {
+    const analysisCanvas = document.createElement("canvas");
+    analysisCanvas.width = w;
+    analysisCanvas.height = h;
+    const actx = analysisCanvas.getContext("2d")!;
+    actx.drawImage(srcCanvas, 0, 0);
+    applyBackdropMatteOnCanvas(
+      actx,
+      w,
+      h,
+      options.matteBeforeSplit.mode,
+      options.matteBeforeSplit.threshold ?? 26,
+    );
+    data = actx.getImageData(0, 0, w, h).data;
+  } else {
+    data = sctx.getImageData(0, 0, w, h).data;
+  }
 
   let splitX = Math.round((options?.splitXNorm ?? 0.5) * w);
   if (typeof options?.splitXNorm !== "number") {

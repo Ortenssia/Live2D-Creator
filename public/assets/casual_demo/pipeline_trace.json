@@ -1,0 +1,609 @@
+{
+  "projectTitle": "常服银发少女（伊蕾娜风）Live2D 两阶段逐级拆层实战记录",
+  "createdAt": "2026-12-12T06:10:23.134Z",
+  "sourceAsset": "/assets/aistudio/casual_reference_master_e61a5723.png",
+  "sourceResolution": {
+    "width": 1024,
+    "height": 1536,
+    "aspectRatio": "2:3"
+  },
+  "headCropRegion": {
+    "x": 0.3,
+    "y": 0.05,
+    "w": 0.38,
+    "h": 0.2533
+  },
+  "model": "gemini-nano-banana-3",
+  "pipelineConfig": {
+    "transparentBg": true,
+    "nativeRgba": true,
+    "thinkingLevel": "HIGH",
+    "imageSize": "1K",
+    "useFiducialMarkers": false,
+    "alignmentMethod": "Sobel 边缘纯平移互相关（无缩放/无畸变）",
+    "pixelLockMethod": "可见区域原画 RGB 无损回填（色差 ≤ 22 锁原画，≥ 42 保留补全）",
+    "pairedSplitMethod": "左右对称部件成对提取 + Alpha 中线低谷自动切分（角色自身视角左右手性）"
+  },
+  "stages": [
+    {
+      "stage": 0,
+      "title": "阶段 0 · 原图体检、头部 1:1 高清裁切框标定与两阶段拆层规划",
+      "summary": "原图分辨率 1024×1536 (2:3)，采用全流程 gemini-nano-banana-3 原生 RGBA 透明底管线；面部五官锁定 1:1 局部高清裁切框 {x:30%, y:5%, w:38%, h:25.33%}（389×389px），避免全身缩图导致睫毛/瞳孔发糊。"
+    },
+    {
+      "stage": 1,
+      "title": "阶段 1 · 粗父层去遮挡剥离 + 独立外层（7 次 nano-banana-3 调用）",
+      "summary": "先生成 3 个无遮挡父层（parent_face_clean 无刘海裸头、parent_upper_outfit 无前发与手指遮挡上衣、parent_lower_legs 无裙遮挡完整黑丝双腿与鞋），并同步拆出后发、格纹百褶裙、前发主刘海与呆毛。"
+    },
+    {
+      "stage": 2,
+      "title": "阶段 2 · 从 Stage 1 父层逐级细拆 + 左右成对提取中线切分（12 次调用 → 17 个终层）",
+      "summary": "面部 10 层全部从 parent_face_clean 1:1 高清剥离（眉毛/睫毛/虹膜/眼白均成对提取后沿中线 Alpha 低谷切分，杜绝大小眼与视线偏移）；开衫与衬衫从 parent_upper_outfit 剥离；双腿与乐福鞋从 parent_lower_legs 剥离；每层均经 Sobel 边缘纯平移对齐 + 可见像素原画无损回填。"
+    }
+  ],
+  "layers": {
+    "parent_face_clean": {
+      "id": "parent_face_clean",
+      "stage": 1,
+      "isCoarseParent": true,
+      "name": "父层·无刘海裸头与五官",
+      "file": "/assets/casual_demo/parent_face_clean.png",
+      "sourceLabel": "原图 1:1 头部高清裁切",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY the character's COMPLETE BARE HEAD, smooth pale forehead, cheeks, chin, both ears, eyebrows, violet-blue anime eyes, tiny nose, gentle closed mouth, soft cheek blush, and ONLY the short upper neck stopping cleanly right at the top of the white ruffled blouse collar (do NOT paint collarbone or chest below the collar). Completely remove ALL overlapping silver front bangs, ahoge, cheek hair locks, gold hair clip, braids, back hair, white blouse collar, necklace, and cardigan—smoothly painting clean uniform pale forehead and scalp skin underneath where hair used to sit.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"父层·无刘海裸头与五官\" from Image 1.\nExtract ONLY the character's COMPLETE BARE HEAD, smooth pale forehead, cheeks, chin, both ears, eyebrows, violet-blue anime eyes, tiny nose, gentle closed mouth, soft cheek blush, and ONLY the short upper neck stopping cleanly right at the top of the white ruffled blouse collar (do NOT paint collarbone or chest below the collar). Completely remove ALL overlapping silver front bangs, ahoge, cheek hair locks, gold hair clip, braids, back hair, white blouse collar, necklace, and cardigan—smoothly painting clean uniform pale forehead and scalp skin underneath where hair used to sit.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 17.61,
+        "borderTransparentPercent": 100
+      }
+    },
+    "parent_upper_outfit": {
+      "id": "parent_upper_outfit",
+      "stage": 1,
+      "isCoarseParent": true,
+      "name": "父层·无遮挡完整上衣（开衫+衬衫+吊坠）",
+      "file": "/assets/casual_demo/parent_upper_outfit.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the complete upper outfit: the dark charcoal-navy cropped knitted cardigan (with its 3 round gold buttons and both full cuffed bishop sleeves in their exact original pose—right sleeve raised, left sleeve lowered), the white ruffled high-neck blouse underneath, and the thin silver necklace with small round pendant. Smoothly inpaint the small collar, lapel, and shoulder areas occluded by the front chest yellow-bow braid and the raised fingers on the viewer's left, leaving clean hollow openings at the neck collar and both wrist cuffs. Remove head, face, neck skin, all hair, both bare hands, plaid skirt, strap, legs, and shoes.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"父层·无遮挡完整上衣（开衫+衬衫+吊坠）\" from Image 1.\nExtract ONLY the complete upper outfit: the dark charcoal-navy cropped knitted cardigan (with its 3 round gold buttons and both full cuffed bishop sleeves in their exact original pose—right sleeve raised, left sleeve lowered), the white ruffled high-neck blouse underneath, and the thin silver necklace with small round pendant. Smoothly inpaint the small collar, lapel, and shoulder areas occluded by the front chest yellow-bow braid and the raised fingers on the viewer's left, leaving clean hollow openings at the neck collar and both wrist cuffs. Remove head, face, neck skin, all hair, both bare hands, plaid skirt, strap, legs, and shoes.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 5.65,
+        "borderTransparentPercent": 100
+      }
+    },
+    "parent_lower_legs": {
+      "id": "parent_lower_legs",
+      "stage": 1,
+      "isCoarseParent": true,
+      "name": "父层·无裙遮挡完整黑丝双腿与乐福鞋",
+      "file": "/assets/casual_demo/parent_lower_legs.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY both legs wearing sheer dark charcoal-brown tights AND both black leather loafers with gold horsebit hardware. Smoothly reconstruct and extend the upper thighs slightly upward (about 5% canvas height above the skirt hem) in matching sheer dark tights shading so the plaid skirt can sway cleanly without gaps. Remove the plaid pleated skirt, hanging black strap, cardigan, blouse, hands, head, and all hair.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"父层·无裙遮挡完整黑丝双腿与乐福鞋\" from Image 1.\nExtract ONLY both legs wearing sheer dark charcoal-brown tights AND both black leather loafers with gold horsebit hardware. Smoothly reconstruct and extend the upper thighs slightly upward (about 5% canvas height above the skirt hem) in matching sheer dark tights shading so the plaid skirt can sway cleanly without gaps. Remove the plaid pleated skirt, hanging black strap, cardigan, blouse, hands, head, and all hair.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 7.07,
+        "borderTransparentPercent": 100
+      }
+    },
+    "outfit_plaid_skirt": {
+      "id": "outfit_plaid_skirt",
+      "stage": 1,
+      "isCoarseParent": false,
+      "name": "格纹百褶短裙与垂坠皮带",
+      "file": "/assets/casual_demo/outfit_plaid_skirt.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the dark charcoal-plum plaid pleated mini skirt, including its 4 round gold double-breasted waist buttons and the long dark hanging strap with gold rectangular buckle and triangular gold tip on the viewer's right. Cleanly complete the top waistband edge where slightly overlapped by the cardigan hem. Remove cardigan, white blouse, sleeves, hands, legs/tights, shoes, head, and all hair.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"格纹百褶短裙与垂坠皮带\" from Image 1.\nExtract ONLY the dark charcoal-plum plaid pleated mini skirt, including its 4 round gold double-breasted waist buttons and the long dark hanging strap with gold rectangular buckle and triangular gold tip on the viewer's right. Cleanly complete the top waistband edge where slightly overlapped by the cardigan hem. Remove cardigan, white blouse, sleeves, hands, legs/tights, shoes, head, and all hair.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 3.76,
+        "borderTransparentPercent": 100
+      }
+    },
+    "hair_back_full": {
+      "id": "hair_back_full",
+      "stage": 1,
+      "isCoarseParent": false,
+      "name": "后发主体与蓝丝带后编发",
+      "file": "/assets/casual_demo/hair_back_full.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the long flowing silver-lavender BACK HAIR behind the head, neck, shoulders, arms, and torso, PLUS the long lower back braid tied with the dark blue ribbon on the viewer right. Smoothly inpaint the missing back hair strands behind the neck, shoulders, raised arm, and torso so it forms one continuous backdrop sheet. Remove front bangs, ahoge, face-framing cheek locks, front yellow-bow braid, face, skin, eyes, cardigan, blouse, hands, plaid skirt, legs, and shoes.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"后发主体与蓝丝带后编发\" from Image 1.\nExtract ONLY the long flowing silver-lavender BACK HAIR behind the head, neck, shoulders, arms, and torso, PLUS the long lower back braid tied with the dark blue ribbon on the viewer right. Smoothly inpaint the missing back hair strands behind the neck, shoulders, raised arm, and torso so it forms one continuous backdrop sheet. Remove front bangs, ahoge, face-framing cheek locks, front yellow-bow braid, face, skin, eyes, cardigan, blouse, hands, plaid skirt, legs, and shoes.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 9.53,
+        "borderTransparentPercent": 100
+      }
+    },
+    "hair_bangs_front": {
+      "id": "hair_bangs_front",
+      "stage": 1,
+      "isCoarseParent": false,
+      "name": "前发主刘海、鬓角与发卡",
+      "file": "/assets/casual_demo/hair_bangs_front.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the foreground silver-lavender front bangs across the forehead, the face-framing side cheek hair locks on both sides of the face, and the tiny gold hair clip on the viewer's right temple, keeping their EXACT original (x, y) vertical and horizontal coordinates at the very top of the head (do NOT shift downward or recenter). Remove the tall curved top ahoge cowlick above the crown, the slender front chest braid with yellow bow below the chin, face, eyes, skin, ears, neck, back hair behind shoulders, blue-ribbon back braid, cardigan, blouse, hands, skirt, legs, and shoes.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"前发主刘海、鬓角与发卡\" from Image 1.\nExtract ONLY the foreground silver-lavender front bangs across the forehead, the face-framing side cheek hair locks on both sides of the face, and the tiny gold hair clip on the viewer's right temple, keeping their EXACT original (x, y) vertical and horizontal coordinates at the very top of the head (do NOT shift downward or recenter). Remove the tall curved top ahoge cowlick above the crown, the slender front chest braid with yellow bow below the chin, face, eyes, skin, ears, neck, back hair behind shoulders, blue-ribbon back braid, cardigan, blouse, hands, skirt, legs, and shoes.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 1.87,
+        "borderTransparentPercent": 100
+      }
+    },
+    "hair_ahoge": {
+      "id": "hair_ahoge",
+      "stage": 1,
+      "isCoarseParent": false,
+      "name": "头顶呆毛",
+      "file": "/assets/casual_demo/hair_ahoge.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the single tall curved silver-lavender ahoge cowlick strand arching above the top of the head, tapering cleanly into a small root point. Remove all other bangs, side hair, back hair, face, clothes, and body.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"头顶呆毛\" from Image 1.\nExtract ONLY the single tall curved silver-lavender ahoge cowlick strand arching above the top of the head, tapering cleanly into a small root point. Remove all other bangs, side hair, back hair, face, clothes, and body.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 0.09,
+        "borderTransparentPercent": 100
+      }
+    },
+    "face_base_skin": {
+      "id": "face_base_skin",
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "name": "面部纯底肤色、双耳与脖颈",
+      "file": "/assets/casual_demo/face_base_skin.png",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY the smooth bare anime head, forehead, cheeks, chin, both ears, soft cheek blush, and ONLY the short upper neck ending cleanly where the white ruffled blouse collar starts (do NOT paint chest or shoulders below the neck). Completely REMOVE both eyebrows, both eyes (eyelashes, irises, pupils, sclera, highlights), nose, and mouth—smoothly painting clean uniform anime skin across the eye sockets and mouth area.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"面部纯底肤色、双耳与脖颈\" from Image 1.\nExtract ONLY the smooth bare anime head, forehead, cheeks, chin, both ears, soft cheek blush, and ONLY the short upper neck ending cleanly where the white ruffled blouse collar starts (do NOT paint chest or shoulders below the neck). Completely REMOVE both eyebrows, both eyes (eyelashes, irises, pupils, sclera, highlights), nose, and mouth—smoothly painting clean uniform anime skin across the eye sockets and mouth area.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 17.61,
+        "borderTransparentPercent": 100
+      }
+    },
+    "eyebrow_r": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT thin delicate anime eyebrows TOGETHER in exact original pixel positions. Remove all eyes, eyelashes, irises, sclera, skin, ears, blush, nose, mouth, and neck.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右眉毛（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT thin delicate anime eyebrows TOGETHER in exact original pixel positions. Remove all eyes, eyelashes, irises, sclera, skin, ears, blush, nose, mouth, and neck.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "eyebrow_r",
+      "name": "角色右眉",
+      "file": "/assets/casual_demo/eyebrow_r.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.05,
+        "borderTransparentPercent": 100
+      }
+    },
+    "eyebrow_l": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT thin delicate anime eyebrows TOGETHER in exact original pixel positions. Remove all eyes, eyelashes, irises, sclera, skin, ears, blush, nose, mouth, and neck.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右眉毛（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT thin delicate anime eyebrows TOGETHER in exact original pixel positions. Remove all eyes, eyelashes, irises, sclera, skin, ears, blush, nose, mouth, and neck.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "eyebrow_l",
+      "name": "角色左眉",
+      "file": "/assets/casual_demo/eyebrow_l.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.06,
+        "borderTransparentPercent": 100
+      }
+    },
+    "eyelash_r": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT complete upper eyelashes, thin lower lash lines, and fine double-eyelid crease lines TOGETHER. Remove irises, pupils, eye whites/sclera, catchlights, eyebrows, skin, ears, nose, mouth, and neck.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右眼眶与睫毛（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT complete upper eyelashes, thin lower lash lines, and fine double-eyelid crease lines TOGETHER. Remove irises, pupils, eye whites/sclera, catchlights, eyebrows, skin, ears, nose, mouth, and neck.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "eyelash_r",
+      "name": "角色右眼睫毛",
+      "file": "/assets/casual_demo/eyelash_r.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.21,
+        "borderTransparentPercent": 100
+      }
+    },
+    "eyelash_l": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT complete upper eyelashes, thin lower lash lines, and fine double-eyelid crease lines TOGETHER. Remove irises, pupils, eye whites/sclera, catchlights, eyebrows, skin, ears, nose, mouth, and neck.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右眼眶与睫毛（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT complete upper eyelashes, thin lower lash lines, and fine double-eyelid crease lines TOGETHER. Remove irises, pupils, eye whites/sclera, catchlights, eyebrows, skin, ears, nose, mouth, and neck.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "eyelash_l",
+      "name": "角色左眼睫毛",
+      "file": "/assets/casual_demo/eyelash_l.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.22,
+        "borderTransparentPercent": 100
+      }
+    },
+    "iris_r": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT complete violet-blue anime irises, dark pupils, and bright white catchlight highlights TOGETHER in their EXACT original pixel positions, gently completing the top iris edge behind the upper eyelash. Remove eyelashes, eyelid creases, sclera/eye-whites, eyebrows, skin, ears, nose, and mouth.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右虹膜瞳孔与高光（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT complete violet-blue anime irises, dark pupils, and bright white catchlight highlights TOGETHER in their EXACT original pixel positions, gently completing the top iris edge behind the upper eyelash. Remove eyelashes, eyelid creases, sclera/eye-whites, eyebrows, skin, ears, nose, and mouth.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "iris_r",
+      "name": "角色右瞳孔虹膜",
+      "file": "/assets/casual_demo/iris_r.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.29,
+        "borderTransparentPercent": 100
+      }
+    },
+    "iris_l": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT complete violet-blue anime irises, dark pupils, and bright white catchlight highlights TOGETHER in their EXACT original pixel positions, gently completing the top iris edge behind the upper eyelash. Remove eyelashes, eyelid creases, sclera/eye-whites, eyebrows, skin, ears, nose, and mouth.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右虹膜瞳孔与高光（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT complete violet-blue anime irises, dark pupils, and bright white catchlight highlights TOGETHER in their EXACT original pixel positions, gently completing the top iris edge behind the upper eyelash. Remove eyelashes, eyelid creases, sclera/eye-whites, eyebrows, skin, ears, nose, and mouth.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "iris_l",
+      "name": "角色左瞳孔虹膜",
+      "file": "/assets/casual_demo/iris_l.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.3,
+        "borderTransparentPercent": 100
+      }
+    },
+    "sclera_r": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT complete almond-shaped eye-white / sclera shapes TOGETHER in their EXACT original pixel positions, smoothly filling clean soft off-white with subtle top lid shadow behind where the irises sit. Remove irises, pupils, highlights, eyelashes, eyebrows, skin, ears, nose, and mouth.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右眼白（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT complete almond-shaped eye-white / sclera shapes TOGETHER in their EXACT original pixel positions, smoothly filling clean soft off-white with subtle top lid shadow behind where the irises sit. Remove irises, pupils, highlights, eyelashes, eyebrows, skin, ears, nose, and mouth.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "sclera_r",
+      "name": "角色右眼白",
+      "file": "/assets/casual_demo/sclera_r.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.37,
+        "borderTransparentPercent": 100
+      }
+    },
+    "sclera_l": {
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY BOTH the LEFT and RIGHT complete almond-shaped eye-white / sclera shapes TOGETHER in their EXACT original pixel positions, smoothly filling clean soft off-white with subtle top lid shadow behind where the irises sit. Remove irises, pupils, highlights, eyelashes, eyebrows, skin, ears, nose, and mouth.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"左右眼白（成对提取）\" from Image 1.\nExtract ONLY BOTH the LEFT and RIGHT complete almond-shaped eye-white / sclera shapes TOGETHER in their EXACT original pixel positions, smoothly filling clean soft off-white with subtle top lid shadow behind where the irises sit. Remove irises, pupils, highlights, eyelashes, eyebrows, skin, ears, nose, and mouth.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "id": "sclera_l",
+      "name": "角色左眼白",
+      "file": "/assets/casual_demo/sclera_l.png",
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.4,
+        "borderTransparentPercent": 100
+      }
+    },
+    "face_mouth_nose": {
+      "id": "face_mouth_nose",
+      "stage": 2,
+      "sourceLayerId": "parent_face_clean",
+      "name": "嘴巴与鼻尖",
+      "file": "/assets/casual_demo/face_mouth_nose.png",
+      "sourceLabel": "Stage 1 父层 · parent_face_clean (1:1 无刘海裸头)",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.3,
+        "y": 0.05,
+        "w": 0.38,
+        "h": 0.2533
+      },
+      "instruction": "Extract ONLY the delicate small closed mouth line AND the tiny nose dot/shadow in their exact original pixel positions. Remove all skin, cheeks, blush, eyes, eyebrows, ears, and neck.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"嘴巴与鼻尖\" from Image 1.\nExtract ONLY the delicate small closed mouth line AND the tiny nose dot/shadow in their exact original pixel positions. Remove all skin, cheeks, blush, eyes, eyebrows, ears, and neck.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 0.07,
+        "borderTransparentPercent": 100
+      }
+    },
+    "outfit_cardigan": {
+      "id": "outfit_cardigan",
+      "stage": 2,
+      "sourceLayerId": "parent_upper_outfit",
+      "name": "深灰蓝针织开衫与金扣",
+      "file": "/assets/casual_demo/outfit_cardigan.png",
+      "sourceLabel": "Stage 1 父层 · parent_upper_outfit (无前发与手指遮挡)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the dark charcoal-navy cropped knitted cardigan, including its 3 round gold buttons, ribbed front placket, ribbed hem, and both full puffy cuffed sleeves. Completely remove the white ruffled high-neck blouse and silver pendant necklace inside the open front, leaving pure transparent space inside the open chest V-area and collar.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"深灰蓝针织开衫与金扣\" from Image 1.\nExtract ONLY the dark charcoal-navy cropped knitted cardigan, including its 3 round gold buttons, ribbed front placket, ribbed hem, and both full puffy cuffed sleeves. Completely remove the white ruffled high-neck blouse and silver pendant necklace inside the open front, leaving pure transparent space inside the open chest V-area and collar.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 4.22,
+        "borderTransparentPercent": 100
+      }
+    },
+    "outfit_blouse": {
+      "id": "outfit_blouse",
+      "stage": 2,
+      "sourceLayerId": "parent_upper_outfit",
+      "name": "白色褶皱立领衬衫与银吊坠",
+      "file": "/assets/casual_demo/outfit_blouse.png",
+      "sourceLabel": "Stage 1 父层 · parent_upper_outfit (无前发与手指遮挡)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the white ruffled high-neck blouse and the thin silver necklace with small round pendant. Smoothly extend the left and right sides of the white blouse torso slightly outward (about 3% width behind where the cardigan lapels sat) so chest breathing never exposes gaps. Completely remove the dark charcoal-navy cardigan, gold cardigan buttons, and both dark cardigan sleeves.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"白色褶皱立领衬衫与银吊坠\" from Image 1.\nExtract ONLY the white ruffled high-neck blouse and the thin silver necklace with small round pendant. Smoothly extend the left and right sides of the white blouse torso slightly outward (about 3% width behind where the cardigan lapels sat) so chest breathing never exposes gaps. Completely remove the dark charcoal-navy cardigan, gold cardigan buttons, and both dark cardigan sleeves.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 2.58,
+        "borderTransparentPercent": 100
+      }
+    },
+    "footwear_loafers": {
+      "id": "footwear_loafers",
+      "stage": 2,
+      "sourceLayerId": "parent_lower_legs",
+      "name": "黑色马衔扣乐福鞋",
+      "file": "/assets/casual_demo/footwear_loafers.png",
+      "sourceLabel": "Stage 1 父层 · parent_lower_legs (无裙子遮挡)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY both black leather loafers with gold horsebit buckles in exact original pixel positions, with clean hollow ankle openings. Completely remove the legs and sheer dark tights above the shoe openings.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"黑色马衔扣乐福鞋\" from Image 1.\nExtract ONLY both black leather loafers with gold horsebit buckles in exact original pixel positions, with clean hollow ankle openings. Completely remove the legs and sheer dark tights above the shoe openings.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 0.76,
+        "borderTransparentPercent": 100
+      }
+    },
+    "hair_braid_front_l": {
+      "id": "hair_braid_front_l",
+      "stage": 2,
+      "name": "胸前侧编发与黄色蝴蝶结",
+      "file": "/assets/casual_demo/hair_braid_front_l.png",
+      "sourceLabel": "完整原图 (2:3)",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY the slender silver-lavender front chest braid with its small yellow bow and loose curly tail resting over the viewer's right shoulder/collarbone. Remove the bangs, ahoge, side cheek locks, back hair, blue-ribbon back braid, face, skin, cardigan, blouse, skirt, hands, legs, and shoes.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"胸前侧编发与黄色蝴蝶结\" from Image 1.\nExtract ONLY the slender silver-lavender front chest braid with its small yellow bow and loose curly tail resting over the viewer's right shoulder/collarbone. Remove the bangs, ahoge, side cheek locks, back hair, blue-ribbon back braid, face, skin, cardigan, blouse, skirt, hands, legs, and shoes.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 0.38,
+        "borderTransparentPercent": 100
+      }
+    },
+    "body_hand_r": {
+      "id": "body_hand_r",
+      "stage": 2,
+      "name": "角色右手（抬起）",
+      "file": "/assets/casual_demo/body_hand_r.png",
+      "sourceLabel": "原图 1:1 右手高清裁切",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.23,
+        "y": 0.16,
+        "w": 0.21,
+        "h": 0.14
+      },
+      "instruction": "Extract ONLY the single raised pale anime right hand with all 5 delicate fingers and a tiny 2% wrist stub tucked into the cuff, keeping EVERY finger tip, knuckle, angle, and (x, y) pixel coordinate 100% IDENTICAL to Image 1 (do NOT shift, rotate, scale, or redraw the fingers). Strictly remove the dark charcoal knitted cardigan cuff/sleeve, silver hair strands, white blouse, and background.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"角色右手（抬起）\" from Image 1.\nExtract ONLY the single raised pale anime right hand with all 5 delicate fingers and a tiny 2% wrist stub tucked into the cuff, keeping EVERY finger tip, knuckle, angle, and (x, y) pixel coordinate 100% IDENTICAL to Image 1 (do NOT shift, rotate, scale, or redraw the fingers). Strictly remove the dark charcoal knitted cardigan cuff/sleeve, silver hair strands, white blouse, and background.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 7.73,
+        "borderTransparentPercent": 100
+      }
+    },
+    "body_hand_l": {
+      "id": "body_hand_l",
+      "stage": 2,
+      "name": "角色左手（垂落）",
+      "file": "/assets/casual_demo/body_hand_l.png",
+      "sourceLabel": "原图 1:1 左手高清裁切",
+      "aspectRatio": "1:1",
+      "useLocalCrop": true,
+      "cropRegion": {
+        "x": 0.51,
+        "y": 0.44,
+        "w": 0.21,
+        "h": 0.14
+      },
+      "instruction": "Extract ONLY the single lowered pale anime left hand with all delicate fingers and a tiny 2% wrist stub tucked into the cuff, keeping EVERY finger tip, angle, and (x, y) pixel coordinate 100% IDENTICAL to Image 1 (do NOT shift, rotate, scale, or redraw the fingers). Strictly remove the dark charcoal cardigan cuff/sleeve, plaid pleated skirt, hanging strap, and background.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"角色左手（垂落）\" from Image 1.\nExtract ONLY the single lowered pale anime left hand with all delicate fingers and a tiny 2% wrist stub tucked into the cuff, keeping EVERY finger tip, angle, and (x, y) pixel coordinate 100% IDENTICAL to Image 1 (do NOT shift, rotate, scale, or redraw the fingers). Strictly remove the dark charcoal cardigan cuff/sleeve, plaid pleated skirt, hanging strap, and background.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 0,
+      "resumedFromCache": true,
+      "alphaStats": {
+        "width": 1024,
+        "height": 1024,
+        "fgPercent": 7.25,
+        "borderTransparentPercent": 100
+      }
+    },
+    "body_legs_tights": {
+      "id": "body_legs_tights",
+      "stage": 2,
+      "sourceLayerId": "parent_lower_legs",
+      "name": "黑丝双腿主体",
+      "file": "/assets/casual_demo/body_legs_tights.png",
+      "sourceLabel": "完整原图 (2:3) — 去格纹裙与去鞋精拆",
+      "aspectRatio": "2:3",
+      "useLocalCrop": false,
+      "instruction": "Extract ONLY both legs wearing completely smooth, solid, unpatterned sheer dark charcoal-brown pantyhose/tights from a clean hip/pelvis top band all the way down through the thighs, knees, calves, ankles, and dark tights-covered feet/toes. CRITICAL: Completely remove the plaid pleated skirt, belt strap, gold buttons, and EVERY trace of plaid/checkered grid squares or pleat shadows on the upper thighs and hips—paint 100% smooth, uniform, unpatterned sheer dark charcoal-brown nylon across the hips and upper thighs seamlessly matching the smooth anime shading of the lower thighs and knees. Keep the EXACT same rich dark charcoal-brown sheer tights color continuously across the ankles and insteps/feet (NEVER turn the insteps into pale bare skin or light gray). Completely remove both black leather loafers, gold buckles, cardigan, blouse, hands, head, and all hair.",
+      "fullPrompt": "Role: Live2D Cubism PSD layer-separation artist.\nExtract ONLY the single layer \"黑丝双腿主体\" from Image 1.\nExtract ONLY both legs wearing completely smooth, solid, unpatterned sheer dark charcoal-brown pantyhose/tights from a clean hip/pelvis top band all the way down through the thighs, knees, calves, ankles, and dark tights-covered feet/toes. CRITICAL: Completely remove the plaid pleated skirt, belt strap, gold buttons, and EVERY trace of plaid/checkered grid squares or pleat shadows on the upper thighs and hips—paint 100% smooth, uniform, unpatterned sheer dark charcoal-brown nylon across the hips and upper thighs seamlessly matching the smooth anime shading of the lower thighs and knees. Keep the EXACT same rich dark charcoal-brown sheer tights color continuously across the ankles and insteps/feet (NEVER turn the insteps into pale bare skin or light gray). Completely remove both black leather loafers, gold buckles, cardigan, blouse, hands, head, and all hair.\nSeamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.\nLock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). Background: pure alpha=0 transparent RGBA outside the kept part, clean anti-aliased edges.",
+      "elapsedSec": 42.19,
+      "alphaStats": {
+        "width": 832,
+        "height": 1248,
+        "fgPercent": 7.36,
+        "borderTransparentPercent": 100
+      },
+      "alignment": {
+        "dxPx": 0,
+        "dyPx": 0,
+        "summary": "已像素级对齐 (dx=0, dy=0, 相关性增益 1.000)"
+      },
+      "pixelLock": {
+        "lockedPercent": 0,
+        "inpaintedPercent": 100
+      }
+    }
+  }
+}

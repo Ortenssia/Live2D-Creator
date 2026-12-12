@@ -173,6 +173,7 @@ export function validateAvatarRigMeasured(
       item.role !== "back_hair" &&
       item.role !== "front_hair" &&
       item.role !== "headwear" &&
+      item.role !== "accessory" &&
       cy > faceBottom + fh * 0.85
     ) {
       issues.push({
@@ -543,7 +544,10 @@ export async function exportLive2DPsd(options: {
   }
 
   for (const group of [...groups].reverse()) {
-    const groupLayers = layers.filter((l) => l.groupId === group.id && Boolean(l.imageUrl));
+    if (group.isParentGroup) continue;
+    const groupLayers = layers.filter(
+      (l) => l.groupId === group.id && Boolean(l.imageUrl) && !l.isCoarseParent,
+    );
     const folderChildren: Layer[] = [];
     for (const layer of [...groupLayers].reverse()) {
       if (!layer.imageUrl) continue;
@@ -616,7 +620,10 @@ export async function exportLayersAsZip(options: {
   let index = 0;
 
   for (const group of groups) {
-    const groupLayers = layers.filter((l) => l.groupId === group.id && Boolean(l.imageUrl));
+    if (group.isParentGroup) continue;
+    const groupLayers = layers.filter(
+      (l) => l.groupId === group.id && Boolean(l.imageUrl) && !l.isCoarseParent,
+    );
     if (groupLayers.length === 0) continue;
     const folder = zip.folder(group.psdFolderName);
     if (!folder) continue;

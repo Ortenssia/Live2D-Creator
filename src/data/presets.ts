@@ -217,7 +217,7 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       id: "group-parents",
       name: "阶段一 · 粗父层（仅作拆层输入源）",
       psdFolderName: "00_Parents",
-      description: "先拆出 5 个互不遮挡的干净粗父层并检视确认，阶段二细层将自动挂载对应父层递归拆分（不参与最终合成与导出）。",
+      description: "先拆出 6 个互不遮挡的干净粗父层并检视确认，阶段二细层将自动挂载对应父层递归拆分（不参与最终合成与导出）。",
       visible: false,
       expanded: true,
       isParentGroup: true,
@@ -323,6 +323,17 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       visible: false,
       isCoarseParent: true,
       prompt: "Extract ONLY the complete back hair and braids behind the head, neck, and shoulders. Cleanly inpaint back hair strands occluded by the body and remove all front bangs, face, and clothes.",
+    }),
+    makeLayer({
+      id: "parent_shoes",
+      groupId: "group-parents",
+      name: "父层·双鞋/靴子",
+      psdName: "Parent_Shoes",
+      role: "footwear",
+      side: "center",
+      visible: false,
+      isCoarseParent: true,
+      prompt: "Extract ONLY both shoes/boots with clean hollow ankle openings. Remove legs, socks above the shoe collar, skirt/cloak hems, and background.",
     }),
 
     // Front Hair
@@ -622,8 +633,9 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       side: "left",
       depth: 0.63,
       useLocalCrop: true,
-      cropRegion: { x: 0.25, y: 0.72, w: 0.42, h: 0.28 },
+      cropRegion: { x: 0.29, y: 0.72, w: 0.42, h: 0.28 },
       aspectRatio: "1:1",
+      sourceLayerId: "parent_shoes",
       prompt: "Extract ONLY the character's LEFT shoe/boot (viewer's right foot) with hollow ankle opening.",
     }),
     makeLayer({
@@ -635,8 +647,9 @@ export function createStandardTemplate(): { groups: LayerGroup[]; layers: SplitL
       side: "right",
       depth: 0.63,
       useLocalCrop: true,
-      cropRegion: { x: 0.25, y: 0.72, w: 0.42, h: 0.28 },
+      cropRegion: { x: 0.29, y: 0.72, w: 0.42, h: 0.28 },
       aspectRatio: "1:1",
+      sourceLayerId: "parent_shoes",
       prompt: "Extract ONLY the character's RIGHT shoe/boot (viewer's left foot) with hollow ankle opening.",
     }),
 

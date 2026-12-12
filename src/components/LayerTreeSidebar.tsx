@@ -308,7 +308,7 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
                             onClick={() => onSelectLayer(layer.id)}
                             className={`group/row flex items-center gap-1.5 px-2 py-1.5 cursor-pointer transition-colors ${
                               selected
-                                ? "bg-[#C4A265]/20 border-l-2 border-l-[#9C7A3F]"
+                                ? "bg-[#C4A265]/28 border-l-[3px] border-l-[#9C7A3F]"
                                 : "hover:bg-[#EFE7D8]/60"
                             }`}
                           >
@@ -316,9 +316,12 @@ export const LayerTreeSidebar: React.FC<LayerTreeSidebarProps> = ({
                               type="checkbox"
                               checked={layer.checkedForSplit}
                               onClick={(e) => e.stopPropagation()}
-                              onChange={() => onToggleLayerChecked(layer.id)}
-                              title="加入批量拆层"
-                              className="accent-[#9C7A3F] shrink-0"
+                              onChange={() => {
+                                onToggleLayerChecked(layer.id);
+                                onSelectLayer(layer.id);
+                              }}
+                              title="加入批量拆层（同时选中检视该层）"
+                              className="accent-[#9C7A3F] shrink-0 cursor-pointer"
                             />
                             <button
                               type="button"

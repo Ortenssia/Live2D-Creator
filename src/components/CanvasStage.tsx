@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Grid2X2,
   Layers,
@@ -10,6 +10,11 @@ import {
   ImagePlus,
   Bone,
   Contrast,
+  AlertTriangle,
+  CheckCircle2,
+  Crosshair,
+  RefreshCw,
+  Wand2,
 } from "lucide-react";
 import type {
   CanvasBackground,
@@ -18,7 +23,8 @@ import type {
   SplitLayer,
 } from "../types";
 import { DEFAULT_FACE_CROP } from "../data/presets";
-import { getProcessedDisplayUrl } from "../utils/imageProcessing";
+import { getProcessedDisplayUrl, sampleSourceBackdropColor } from "../utils/imageProcessing";
+import { runCompositeQaScan, type CompositeQaReport } from "../utils/qaInspection";
 
 interface CanvasStageProps {
   sourceImageUrl: string | null;
@@ -27,7 +33,9 @@ interface CanvasStageProps {
   groups: LayerGroup[];
   layers: SplitLayer[];
   selectedLayerId: string | null;
+  busy?: boolean;
   onSelectLayer: (layerId: string) => void;
+  onExtractLayer?: (layerId: string) => void;
   onUploadSourceImage: (file: File) => void;
   onOpenGenerator: () => void;
 }
@@ -39,7 +47,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   groups,
   layers,
   selectedLayerId,
+  busy = false,
   onSelectLayer,
+  onExtractLayer,
   onUploadSourceImage,
   onOpenGenerator,
 }) => {
@@ -49,7 +59,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [compareSplit, setCompareSplit] = useState(50);
   const [showOverlayGuides, setShowOverlayGuides] = useState(false);
   const [displayUrls, setDisplayUrls] = useState<Record<string, string>>({});
+  const [diffBackdropColor, setDiffBackdropColor] = useState<string>("#000000");
+  const [qaGain, setQaGain] = useState<1 | 3.5 | 6>(3.5);
+  const [qaShowBoxes, setQaShowBoxes] = useState(true);
+  const [qaUseThermal, setQaUseThermal] = useState(true);
+  const [qaLoading, setQaLoading] = useState(false);
+  const [qaReport, setQaReport] = useState<CompositeQaReport | null>(null);
+  const [activeHotspotId, setActiveHotspotId] = useState<string | null>(null);
   const dropInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!sourceImageUrl) {
+      setDiffBackdropColor("#000000");
+      return;
+    }
+    sampleSourceBackdropColor(sourceImageUrl)
+      .then((color) => {
+        if (!cancelled) setDiffBackdropColor(color);
+      })
+      .catch(() => {
+        if (!cancelled) setDiffBackdropColor("#000000");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceImageUrl]);
 
   // Process white-bg matting asynchronously for visible ready layers
   useEffect(() => {
@@ -75,6 +110,38 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       cancelled = true;
     };
   }, [layers]);
+
+  const executeQaScan = useCallback(async () => {
+    if (!sourceImageUrl) {
+      setQaReport(null);
+      return;
+    }
+    setQaLoading(true);
+    try {
+      const report = await runCompositeQaScan({
+        sourceImageUrl,
+        canvasWidth,
+        canvasHeight,
+        groups,
+        layers,
+        displayUrls,
+        gain: qaGain,
+      });
+      setQaReport(report);
+    } catch {
+      setQaReport(null);
+    } finally {
+      setQaLoading(false);
+    }
+  }, [sourceImageUrl, canvasWidth, canvasHeight, groups, layers, displayUrls, qaGain]);
+
+  useEffect(() => {
+    if (viewMode !== "diff" || !sourceImageUrl) return;
+    const timer = window.setTimeout(() => {
+      void executeQaScan();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [viewMode, sourceImageUrl, executeQaScan]);
 
   const groupMap = new Map(groups.map((g, idx) => [g.id, { group: g, idx }]));
   const visibleReadyBottomToTop = [...layers]
@@ -241,7 +308,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       </div>
 
       {/* Main Viewport — reflects selected background color/checkerboard immediately */}
-      <div className={`flex-1 overflow-auto atelier-scroll flex items-center justify-center p-6 transition-colors ${bgClass}`}>
+      <div className={`flex-1 overflow-auto atelier-scroll flex p-6 transition-colors ${bgClass}`}>
         <input
           ref={dropInputRef}
           type="file"
@@ -257,7 +324,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         {!sourceImageUrl && visibleReadyBottomToTop.length === 0 ? (
           <div
             onClick={() => dropInputRef.current?.click()}
-            className={`max-w-md w-full rounded-2xl border-2 border-dashed p-10 text-center cursor-pointer transition-all ${
+            className={`m-auto max-w-md w-full rounded-2xl border-2 border-dashed p-10 text-center cursor-pointer transition-all ${
               isLightBg
                 ? "border-[#9C7A3F]/55 bg-[#FBF8F2]/88 text-[#2A2233] hover:border-[#9C7A3F] hover:bg-[#FBF8F2]"
                 : "border-[#C4A265]/45 bg-[#241E2B]/80 text-[#F5F0E8] hover:border-[#C4A265]/80 hover:bg-[#2A2233]/90"
@@ -318,9 +385,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             ))}
           </div>
         ) : viewMode === "alpha" ? (
-          <div className="flex flex-col items-center gap-3">
+          <div className="m-auto flex flex-col items-center gap-2.5">
             {selectedLayer?.imageUrl ? (
               <>
+                <div className="text-xs font-medium text-[#F5E6C8] bg-[#2A2233]/90 border border-[#C4A265]/40 rounded-lg px-3 py-1">
+                  正在单层 Alpha 检视：<span className="text-[#C4A265] font-semibold">{selectedLayer.name}</span>
+                  <span className="text-[#B6ACBC] ml-1.5">（{selectedLayer.role} / {selectedLayer.bone}）</span>
+                </div>
                 <div
                   style={{
                     aspectRatio: `${canvasWidth} / ${canvasHeight}`,
@@ -328,14 +399,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   }}
                   className={`relative rounded-xl border border-[#C4A265]/40 overflow-hidden shadow-2xl ${bgClass}`}
                 >
-                  <img
-                    src={displayUrls[selectedLayer.id] || selectedLayer.imageUrl}
-                    alt={selectedLayer.name}
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <div className="text-xs text-[#C4A265]">
-                  正在单独检视：{selectedLayer.name}（{selectedLayer.role} / {selectedLayer.bone}）
+                  {selectedLayer.useLocalCrop && selectedLayer.cropRegion ? (
+                    <img
+                      src={displayUrls[selectedLayer.id] || selectedLayer.imageUrl}
+                      alt={selectedLayer.name}
+                      style={{
+                        left: `${selectedLayer.cropRegion.x * 100}%`,
+                        top: `${selectedLayer.cropRegion.y * 100}%`,
+                        width: `${selectedLayer.cropRegion.w * 100}%`,
+                        height: `${selectedLayer.cropRegion.h * 100}%`,
+                      }}
+                      className="absolute object-fill select-none pointer-events-none"
+                    />
+                  ) : (
+                    <img
+                      src={displayUrls[selectedLayer.id] || selectedLayer.imageUrl}
+                      alt={selectedLayer.name}
+                      className="w-full h-full object-fill select-none pointer-events-none"
+                    />
+                  )}
                 </div>
               </>
             ) : (
@@ -345,7 +427,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             )}
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-3">
+          <div className="m-auto flex flex-col items-center gap-3">
             <div
               style={{
                 aspectRatio: `${canvasWidth} / ${canvasHeight}`,
@@ -355,34 +437,104 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             >
               {viewMode === "compare" && sourceImageUrl ? (
                 <>
-                  {/* Base: composite */}
-                  <div className="absolute inset-0">{renderCompositeLayers()}</div>
-                  {/* Top clipped: original */}
+                  {/* Right side: composite clipped strictly to [compareSplit%, 100%] */}
                   <div
-                    className="absolute inset-0 overflow-hidden border-r-2 border-[#C4A265]"
-                    style={{ width: `${compareSplit}%` }}
+                    className="absolute inset-0"
+                    style={{ clipPath: `inset(0 0 0 ${compareSplit}%)` }}
+                  >
+                    {renderCompositeLayers()}
+                  </div>
+                  {/* Left side: original clipped strictly to [0%, compareSplit%] */}
+                  <div
+                    className="absolute inset-0"
+                    style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}
                   >
                     <img
                       src={sourceImageUrl}
                       alt="Original"
-                      style={{ width: `${(100 / Math.max(1, compareSplit)) * 100}%` }}
-                      className="h-full max-w-none object-contain select-none pointer-events-none"
+                      className="w-full h-full object-fill select-none pointer-events-none"
                     />
                   </div>
+                  {/* Crisp golden divider overlay with zero layout shift */}
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5 bg-[#C4A265] pointer-events-none shadow-[0_0_8px_rgba(0,0,0,0.65)]"
+                    style={{ left: `${compareSplit}%`, transform: "translateX(-50%)" }}
+                  />
                 </>
               ) : viewMode === "diff" && sourceImageUrl ? (
-                <div className="absolute inset-0 bg-black">
-                  <img
-                    src={sourceImageUrl}
-                    alt="Original Reference"
-                    className="w-full h-full object-contain select-none pointer-events-none"
-                  />
-                  <div
-                    className="absolute inset-0"
-                    style={{ mixBlendMode: "difference" }}
-                  >
-                    {renderCompositeLayers()}
-                  </div>
+                <div
+                  className="absolute inset-0"
+                  style={{ backgroundColor: diffBackdropColor }}
+                >
+                  {qaUseThermal && qaReport?.heatmapDataUrl ? (
+                    <img
+                      src={qaReport.heatmapDataUrl}
+                      alt="Thermal Diff QA"
+                      className="w-full h-full object-fill select-none pointer-events-none"
+                    />
+                  ) : (
+                    <>
+                      <img
+                        src={sourceImageUrl}
+                        alt="Original Reference"
+                        className="w-full h-full object-fill select-none pointer-events-none"
+                      />
+                      <div
+                        className="absolute inset-0"
+                        style={{
+                          backgroundColor: diffBackdropColor,
+                          mixBlendMode: "difference",
+                        }}
+                      >
+                        {renderCompositeLayers()}
+                      </div>
+                    </>
+                  )}
+
+                  {/* Interactive clickable QA hotspot overlays */}
+                  {qaShowBoxes &&
+                    qaReport?.hotspots.map((spot) => {
+                      const isSelected = activeHotspotId === spot.id;
+                      const isErr = spot.severity === "error";
+                      return (
+                        <button
+                          key={spot.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveHotspotId(spot.id);
+                            if (spot.suspectLayers[0]) {
+                              onSelectLayer(spot.suspectLayers[0].id);
+                            }
+                          }}
+                          title={`#${spot.index} ${spot.regionLabel} · ${spot.likelyCause}`}
+                          style={{
+                            left: `${spot.bbox.x * 100}%`,
+                            top: `${spot.bbox.y * 100}%`,
+                            width: `${spot.bbox.w * 100}%`,
+                            height: `${spot.bbox.h * 100}%`,
+                          }}
+                          className={`absolute rounded-md border-2 transition-all cursor-pointer ${
+                            isSelected
+                              ? "border-[#FFE28A] bg-[#FFE28A]/18 ring-2 ring-[#FFE28A]/55 z-20"
+                              : isErr
+                                ? "border-[#FF5B6B] bg-[#FF5B6B]/12 hover:bg-[#FF5B6B]/22 z-10"
+                                : "border-[#F5B952] bg-[#F5B952]/10 hover:bg-[#F5B952]/20 z-10"
+                          }`}
+                        >
+                          <span
+                            className={`absolute -top-4 left-0 px-1 py-0.2 rounded text-[9px] font-bold leading-tight shadow ${
+                              isSelected
+                                ? "bg-[#FFE28A] text-[#1D1922]"
+                                : isErr
+                                  ? "bg-[#FF5B6B] text-white"
+                                  : "bg-[#F5B952] text-[#1D1922]"
+                            }`}
+                          >
+                            #{spot.index}
+                          </span>
+                        </button>
+                      );
+                    })}
                 </div>
               ) : (
                 renderCompositeLayers()
@@ -423,9 +575,164 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               </div>
             )}
 
-            {viewMode === "diff" && (
-              <div className="text-[11px] text-[#E8C984] bg-[#241E2B]/90 border border-[#C4A265]/40 px-3 py-1 rounded-full">
-                差值热力图质检（mix-blend-mode: difference）：纯黑 = 与原图完全重合 · 发亮处 = 偏移、缺层、串色或多余噪点
+            {viewMode === "diff" && sourceImageUrl && (
+              <div className="w-full max-w-2xl rounded-xl border border-[#C4A265]/35 bg-[#241E2B]/95 p-3 flex flex-col gap-2.5 text-[11px] shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {qaReport ? (
+                      <>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-bold ${
+                            qaReport.fidelityScore >= 95
+                              ? "bg-emerald-500/18 text-emerald-300 border border-emerald-400/40"
+                              : qaReport.fidelityScore >= 88
+                                ? "bg-[#C4A265]/20 text-[#F5E6C8] border border-[#C4A265]/45"
+                                : "bg-rose-500/20 text-rose-300 border border-rose-400/45"
+                          }`}
+                        >
+                          {qaReport.hotspots.length === 0 ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          )}
+                          原画还原度 {qaReport.fidelityScore}%
+                        </span>
+                        <span className="text-[#C8BFC9]">
+                          {qaReport.hotspots.length === 0
+                            ? "未检出明显异常热点"
+                            : `检出 ${qaReport.hotspots.length} 处局部差异热点`}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[#B6ACBC]">正在扫描全图合成差值...</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className="flex items-center rounded-lg border border-white/15 overflow-hidden text-[10px]">
+                      {([1, 3.5, 6] as const).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setQaGain(g)}
+                          className={`px-2 py-0.5 transition-colors ${
+                            qaGain === g
+                              ? "bg-[#C4A265] text-[#1D1922] font-bold"
+                              : "text-[#B6ACBC] hover:bg-white/5"
+                          }`}
+                        >
+                          {g}×
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQaUseThermal((v) => !v)}
+                      className="rounded-lg border border-white/15 px-2 py-0.5 text-[10px] text-[#E6DFEA] hover:bg-white/10"
+                    >
+                      {qaUseThermal ? "热力增强" : "原始差值"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQaShowBoxes((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] ${
+                        qaShowBoxes
+                          ? "border-[#C4A265]/55 bg-[#C4A265]/18 text-[#F5E6C8]"
+                          : "border-white/15 text-[#B6ACBC]"
+                      }`}
+                    >
+                      <Crosshair className="w-3 h-3" />
+                      定位框
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void executeQaScan()}
+                      disabled={qaLoading}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-0.5 text-[10px] text-[#E6DFEA] hover:bg-white/10 disabled:opacity-45"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${qaLoading ? "animate-spin" : ""}`} />
+                      重扫
+                    </button>
+                  </div>
+                </div>
+
+                {qaReport && qaReport.hotspots.length === 0 && (
+                  <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                    全图 {qaReport.checkedLayerCount} 层合成与原画高度重合，未发现悬浮黑边、错位或明显色差区域，可直接导出 PSD / 立绘包。
+                  </div>
+                )}
+
+                {qaReport && qaReport.hotspots.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto atelier-scroll pr-1">
+                    {qaReport.hotspots.map((spot) => {
+                      const primary = spot.suspectLayers[0];
+                      const isActive = activeHotspotId === spot.id;
+                      return (
+                        <div
+                          key={spot.id}
+                          onClick={() => {
+                            setActiveHotspotId(spot.id);
+                            if (primary) onSelectLayer(primary.id);
+                          }}
+                          className={`rounded-lg border px-2.5 py-1.5 cursor-pointer transition-colors flex flex-col gap-1 ${
+                            isActive
+                              ? "border-[#FFE28A] bg-[#FFE28A]/12"
+                              : spot.severity === "error"
+                                ? "border-[#FF5B6B]/45 bg-[#FF5B6B]/8 hover:bg-[#FF5B6B]/14"
+                                : "border-[#C4A265]/35 bg-white/4 hover:bg-white/8"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="font-semibold text-[#F5E6C8] truncate">
+                              #{spot.index} {spot.regionLabel}
+                            </span>
+                            <span className="text-[10px] text-[#B6ACBC] shrink-0">
+                              峰值差 {spot.peakError}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#B6ACBC] leading-snug">
+                            {spot.likelyCause}
+                          </div>
+                          {spot.suspectLayers.length > 0 && (
+                            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                              <div className="flex flex-wrap gap-1 min-w-0">
+                                {spot.suspectLayers.slice(0, 2).map((sl) => (
+                                  <button
+                                    key={sl.id}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveHotspotId(spot.id);
+                                      onSelectLayer(sl.id);
+                                    }}
+                                    className="rounded bg-[#1D1922] border border-[#C4A265]/40 px-1.5 py-0.5 text-[10px] text-[#E8C984] hover:border-[#FFE28A] truncate max-w-[130px]"
+                                  >
+                                    {sl.name}
+                                  </button>
+                                ))}
+                              </div>
+                              {primary && onExtractLayer && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectLayer(primary.id);
+                                    onExtractLayer(primary.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded bg-[#C4A265] text-[#1D1922] px-1.5 py-0.5 text-[10px] font-bold hover:bg-[#D8BA7E] disabled:opacity-45 shrink-0"
+                                >
+                                  <Wand2 className="w-2.5 h-2.5" />
+                                  重拆
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 

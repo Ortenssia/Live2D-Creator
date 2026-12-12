@@ -6,9 +6,9 @@
   "description": "Standalone cross-platform Live2D layer splitter and Elaina avatar package studio (Grimoire Atelier)",
   "scripts": {
     "dev": "tsx server.ts",
-    "dev:web": "vite --port 3470",
+    "dev:web": "vite --host 0.0.0.0 --port 3000",
     "build": "vite build",
-    "start": "tsx server.ts --prod",
+    "start": "node server.ts",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

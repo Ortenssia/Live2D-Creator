@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Wand2,
   Upload,
@@ -9,6 +9,8 @@ import {
   Info,
   SplitSquareHorizontal,
   Layers,
+  Gauge,
+  Eraser,
 } from "lucide-react";
 import type {
   AvatarBoneId,
@@ -50,6 +52,8 @@ interface InspectorPanelProps {
   onUpdateLayer: (layerId: string, patch: Partial<SplitLayer>) => void;
   onExtractSingle: (layerId: string) => void;
   onExtractPaired: (layerId: string) => void;
+  onAutoCalibrateOpacity?: (layerId: string) => Promise<void>;
+  onCleanLayerArtifacts?: (layerId: string) => Promise<void>;
   onUploadLayerImage: (layerId: string, file: File) => void;
   onClearLayerImage: (layerId: string) => void;
 }
@@ -63,9 +67,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateLayer,
   onExtractSingle,
   onExtractPaired,
+  onAutoCalibrateOpacity,
+  onCleanLayerArtifacts,
   onUploadLayerImage,
   onClearLayerImage,
 }) => {
+  const [localToolBusy, setLocalToolBusy] = useState<"opacity" | "clean" | null>(null);
+
   if (!layer) {
     return (
       <aside
@@ -371,6 +379,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               className="w-full accent-[#9C7A3F]"
             />
           </div>
+
+          {layer.imageUrl && (onAutoCalibrateOpacity || onCleanLayerArtifacts) && (
+            <div className="pt-2 border-t border-[#C4A265]/25 grid grid-cols-2 gap-1.5">
+              {onAutoCalibrateOpacity && (
+                <button
+                  type="button"
+                  disabled={!hasSourceImage || busy || localToolBusy !== null}
+                  onClick={() => {
+                    setLocalToolBusy("opacity");
+                    void onAutoCalibrateOpacity(layer.id).finally(() => setLocalToolBusy(null));
+                  }}
+                  title="对照原画周围底色，自动解算最贴合原图的图层不透明度（适合腮红、光影等半透明层）"
+                  className="flex items-center justify-center gap-1 rounded-lg border border-[#C4A265]/55 bg-white/90 px-2 py-1.5 text-[10px] font-semibold text-[#4B3F46] hover:bg-[#EFE7D8] disabled:opacity-45"
+                >
+                  {localToolBusy === "opacity" ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-[#9C7A3F]" />
+                  ) : (
+                    <Gauge className="w-3 h-3 text-[#9C7A3F]" />
+                  )}
+                  自动校准透明度
+                </button>
+              )}
+              {onCleanLayerArtifacts && (
+                <button
+                  type="button"
+                  disabled={busy || localToolBusy !== null}
+                  onClick={() => {
+                    setLocalToolBusy("clean");
+                    void onCleanLayerArtifacts(layer.id).finally(() => setLocalToolBusy(null));
+                  }}
+                  title="基于连通域分析，一键清除孤立悬浮碎点与细长浮线残留，不损伤主体轮廓"
+                  className="flex items-center justify-center gap-1 rounded-lg border border-[#C4A265]/55 bg-white/90 px-2 py-1.5 text-[10px] font-semibold text-[#4B3F46] hover:bg-[#EFE7D8] disabled:opacity-45"
+                >
+                  {localToolBusy === "clean" ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-[#9C7A3F]" />
+                  ) : (
+                    <Eraser className="w-3 h-3 text-[#9C7A3F]" />
+                  )}
+                  清理孤立浮线
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Rig Semantics */}

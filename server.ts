@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3470;
+const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_BASE_URL =
   process.env.ATELIER_API_BASE_URL ||
   "https://generativelanguage.googleapis.com/v1beta";
@@ -577,10 +577,13 @@ async function generateImageWithProvider(options: {
   });
   parts.push({ text: prompt });
 
+  const supportsNativeTransparent = model.toLowerCase().includes("nano-banana");
+  const effectiveTransparent = Boolean(transparentBg && supportsNativeTransparent);
+
   const imageConfig: Record<string, unknown> = {};
   if (aspectRatio) imageConfig.aspectRatio = aspectRatio;
   if (effectiveSize) imageConfig.imageSize = effectiveSize;
-  if (transparentBg) imageConfig.background = "TRANSPARENT";
+  if (effectiveTransparent) imageConfig.background = "TRANSPARENT";
 
   const generationConfig: Record<string, unknown> = {
     responseModalities: ["TEXT", "IMAGE"],
@@ -593,13 +596,19 @@ async function generateImageWithProvider(options: {
     generationConfig.thinkingConfig = { thinkingLevel };
   }
 
+  const requestHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(provider.protocol === "gemini" ? { "User-Agent": "aistudio-build" } : {}),
+    ...authHeaders,
+  };
+
   let data: any;
   try {
     data = await fetchJsonWithRetry(
       url,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
+        headers: requestHeaders,
         body: JSON.stringify({
           contents: [{ role: "user", parts }],
           generationConfig,
@@ -618,7 +627,7 @@ async function generateImageWithProvider(options: {
         url,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders },
+          headers: requestHeaders,
           body: JSON.stringify({
             contents: [{ role: "user", parts }],
             generationConfig: fallbackConfig,
@@ -638,7 +647,7 @@ async function generateImageWithProvider(options: {
       const mime = part.inlineData.mimeType || "image/png";
       return {
         imageDataUrl: `data:${mime};base64,${part.inlineData.data}`,
-        autoMatteRecommended: !transparentBg,
+        autoMatteRecommended: !effectiveTransparent,
       };
     }
   }
@@ -1233,23 +1242,33 @@ async function startServer() {
       const source = stripDataUrlPrefix(sourceImage);
 
       const plannerPrompt = [
-        "You are a senior 2D Live2D rigging technical artist planning a TWO-STAGE hierarchical PSD layer split for the Elaina Avatar Rig engine.",
-        "Inspect the character illustration and plan ONLY parts that actually exist in THIS outfit (never invent hats, cloaks, or props not drawn).",
+        "You are a senior 2D Live2D Cubism rigging technical artist planning a FINE-GRAINED COMMERCIAL TWO-STAGE hierarchical PSD layer split (typically 32–46 visible riggable layers plus 4–6 hidden Stage-1 coarse parents) for the Live2D Atelier Rig engine.",
+        "Inspect the character illustration carefully and plan ONLY parts that actually exist in THIS outfit (never invent hats, cloaks, or props not drawn), while splitting EVERY independently movable or physics-driven part cleanly.",
         hint ? `Additional user note: ${hint}` : "",
-        "Two-Stage Architecture Rules:",
-        "1. First group MUST be `00_Parents` (`isParentGroup: true`, hidden in final composite) containing 5-6 clean coarse parent layers extracted from the full art so Stage 2 fine layers have zero cross-layer occlusion:",
+        "Two-Stage Architecture & Commercial Granularity Rules:",
+        "1. First group MUST be `00_Parents` (`isParentGroup: true`, hidden in final composite) containing 4-6 clean coarse parent layers extracted from the full art so Stage 2 fine layers have zero cross-layer occlusion:",
         "   - `parent_front_hair` (front bangs, ahoge, side locks)",
         "   - `parent_head_face` (complete head & face with ALL front bangs/hat removed and eyebrows/forehead cleanly reconstructed)",
-        "   - `parent_outfit` (all clothing with hair overlap cleanly removed & inpainted)",
-        "   - `parent_body` (neck, arms/hands, and legs cleanly separated from clothing)",
+        "   - `parent_outfit` (all upper clothing with hair overlap cleanly removed & inpainted)",
+        "   - `parent_lower_body` (skirt/pants/legs/footwear cleanly separated from upper overlap)",
         "   - `parent_back_hair` (complete back hair & braids behind torso)",
         "   - add `parent_headwear` ONLY if wearing a hat/headpiece.",
-        "2. Remaining groups (Stage 2 fine Live2D layers) are ordered from TOP (front-most Z) to BOTTOM (back-most Z). Every fine layer MUST set `sourceLayerId` pointing to its Stage 1 coarse parent ID when applicable (e.g., all facial layers -> `parent_head_face`, clothes -> `parent_outfit`, front hair -> `parent_front_hair`, limbs/neck -> `parent_body`).",
-        "3. Sandwich Occlusion Rule: Any garment/accessory wrapping front-and-back around head, wrist, neck, or ankle MUST be split into front + back layers (e.g. hat crown front + brim inner back; wide sleeve front + sleeve back lining; folded collar flaps front + bow/tie + shirt body).",
-        "4. Tight 1:1 Local Crop Rule: Set `useLocalCrop: true` and a tight square-ratio `cropRegion` (`{x, y, w, h}` with `w/h ≈ 1.5` on 2:3 portraits) for ALL small sub-10% parts: facial parts (`x:0.32, y:0.06, w:0.36, h:0.24`), neck bow/collar/brooch (`x:0.305, y:0.20, w:0.39, h:0.26`), and shoes (`x:0.25, y:0.72, w:0.42, h:0.28`).",
-        "5. Every layer MUST specify: id (lowercase ASCII slug), name (concise Chinese), psdName (English PascalCase), role ([face, eyebrow, eyelash, eyewhite, iris, iris_highlight, nose, mouth, blush, ear, front_hair, back_hair, headwear, neck, torso, topwear, cloak, sleeve, arm, skirt, leg, footwear, prop, accessory]), side (character-perspective left/right/center; viewer right = character left), bone ([feet, torso, waist, neck, head, shoulder_l, shoulder_r]), hit_zone ([head, cheek, chest, skirt, thigh, hand, foot, none]), optional `isCoarseParent`, optional `sourceLayerId`, optional `useLocalCrop` & `cropRegion`, and a concise positive-first English `prompt` (Extract ONLY ...; remove ...; seamlessly inpaint occluded areas).",
-        "6. Return STRICT JSON ONLY (no markdown fences) matching:",
-        `{"groups":[{"id":"parents","name":"阶段一·粗父层","psdFolderName":"00_Parents","isParentGroup":true,"layers":[{"id":"parent_head_face","name":"无刘海头部五官父层","psdName":"Parent_Head_Face","role":"face","side":"center","bone":"head","hit_zone":"head","isCoarseParent":true,"prompt":"..."}]},{"id":"face","name":"五官与表情","psdFolderName":"02_Face","useLocalCrop":true,"layers":[{"id":"eyelash_l","name":"左睫毛","psdName":"Eyelash_L","role":"eyelash","side":"left","bone":"head","hit_zone":"cheek","sourceLayerId":"parent_head_face","useLocalCrop":true,"cropRegion":{"x":0.32,"y":0.06,"w":0.36,"h":0.24},"prompt":"..."}]}]}`,
+        "2. Mandatory Fine-Grained Live2D Separation (NEVER merge movable sub-parts into one flat chunk):",
+        "   - Front Hair & Hair Accessories: ALWAYS split ahoge (`hair_ahoge`), center bangs (`hair_bangs_center`), character-left side lock (`hair_side_l`), character-right side lock (`hair_side_r`), plus any front braids (`hair_braid_front_*`) and hairpins/ribbons/bows (`acc_hairpin_*`, `acc_braid_bow_*`) as SEPARATE layers for independent XYZ hair physics.",
+        "   - Face & Eyes (ALL 1:1 tight head crop from `parent_head_face`): ALWAYS split eye highlights (`eye_highlight_l/r`), eyelashes (`eyelash_l/r`), irises (`iris_l/r`), sclera (`sclera_l/r`), eyebrows (`eyebrow_l/r`), nose (`face_nose`), mouth (`face_mouth`), cheek blush (`face_blush`), bare face/forehead skin (`face_head_skin`), ears (`face_ears`), and independent neck (`body_neck`) so head XYZ rotation and blinking work cleanly.",
+        "   - Outfit & Accessories: ALWAYS separate outer jacket/cardigan torso (`outfit_*_torso`) from BOTH sleeves (`outfit_sleeve_l`, `outfit_sleeve_r`) so arms swing independently; separate necklaces/pendants/ties/bows/brooches (`acc_necklace`, `acc_bow`) and collars (`outfit_collar`) from shirt body (`outfit_blouse_body`); separate hanging skirt straps/belts/ribbons (`acc_skirt_strap`) from skirt body (`outfit_skirt_body`).",
+        "   - Limbs & Footwear: ALWAYS split left & right hands (`body_hand_l`, `body_hand_r` with tight 1:1 local crops), independent character-left & character-right legs (`leg_l`, `leg_r`), and independent left & right shoes/boots (`shoe_l`, `shoe_r`).",
+        "   - Back Hair: Split into movable zones (e.g. `hair_back_l`, `hair_back_r` or `hair_back_center` + any back braid `hair_back_braid_*` and back ribbon `acc_back_ribbon_*`).",
+        "3. Wrap-Around Socket & Sandwich Occlusion Rule (PREVENTS floating heel-rim arcs, cuff gaps, and neck clipping):",
+        "   - Whenever a garment or footwear wraps around a limb or neck (loafers/shoes around ankles, sleeve cuffs around wrists, high collars around necks, hats around head), ALWAYS place the inner limb/neck cleanly behind the front collar/cuff in Z-order.",
+        "   - For shoes/loafers/boots with visible ankle openings, either split into front exterior (`shoe_l`, `shoe_r` ABOVE the leg) + optional rear lining (`shoe_l_back` BELOW the leg when deep heel interior is visible), OR explicitly instruct `shoe_l`/`shoe_r` prompts: 'leave the top ankle opening cleanly open and fully transparent—do NOT draw any thin curved back-heel arch, wire, or dark inner cavity across the ankle.'",
+        "4. Crossed-Limb & Screen-Space Spatial Anchor Rule (PREVENTS swapped thighs/shins and vertical seam lines on crossed legs/arms):",
+        "   - NEVER rely solely on 'character left/right' for arms, hands, legs, or shoes. ALWAYS state BOTH viewer-screen side AND exact start→end trajectory + foreground/background depth in the prompt! Example for crossed legs: Foreground leg (`leg_l`): 'starts at viewer-right thigh, crosses IN FRONT through center knee/shin down to viewer-left lower foot'; Background leg (`leg_r`): 'starts at viewer-left thigh, passes BEHIND foreground knee/shin down to viewer-right higher foot, seamlessly inpainting the occluded shin.'",
+        "   - Order crossed-limb layers strictly by true visual depth (e.g. foreground `shoe_l` → foreground `leg_l` → background `shoe_r` → background `leg_r`).",
+        "5. Tight 1:1 Local Crop Rule: Set `useLocalCrop: true` and a tight square-ratio `cropRegion` (`{x, y, w, h}` with `w/h ≈ 1.5` on 2:3 portraits) for ALL small sub-10% parts: facial parts (`x:0.30, y:0.05, w:0.38, h:0.2533`), hands, hairpins/bows, neck collar/pendant, and shoes.",
+        "6. Every layer MUST specify: id (lowercase ASCII slug), name (concise Chinese), psdName (English PascalCase), role ([face, eyebrow, eyelash, eyewhite, iris, iris_highlight, nose, mouth, blush, ear, front_hair, back_hair, headwear, neck, torso, topwear, cloak, sleeve, arm, skirt, leg, footwear, prop, accessory]), side (character-perspective left/right/center; viewer right = character left), bone ([feet, torso, waist, neck, head, shoulder_l, shoulder_r]), hit_zone ([head, cheek, chest, skirt, thigh, hand, foot, none]), optional `isCoarseParent`, optional `sourceLayerId`, optional `useLocalCrop` & `cropRegion`, and a concise positive-first English `prompt` (Extract ONLY ...; remove ...; seamlessly inpaint occluded areas).",
+        "7. Return STRICT JSON ONLY (no markdown fences) matching:",
+        `{"groups":[{"id":"parents","name":"00 · 粗父层 (Stage 1)","psdFolderName":"00_Parents","isParentGroup":true,"layers":[{"id":"parent_head_face","name":"无刘海头部五官父层","psdName":"Parent_Head_Face","role":"face","side":"center","bone":"head","hit_zone":"head","isCoarseParent":true,"prompt":"..."}]},{"id":"face","name":"02 · 面部五官","psdFolderName":"02_Face","useLocalCrop":true,"layers":[{"id":"eye_highlight_l","name":"左眼神高光","psdName":"Eye_Highlight_L","role":"iris_highlight","side":"left","bone":"head","hit_zone":"cheek","sourceLayerId":"parent_head_face","useLocalCrop":true,"cropRegion":{"x":0.30,"y":0.05,"w":0.38,"h":0.2533},"prompt":"..."}]}]}`,
       ]
         .filter(Boolean)
         .join("\n");
@@ -1349,11 +1368,14 @@ async function startServer() {
       }
 
       const provider = resolveProvider(reqProvider);
-      const effectiveBackdrop: "transparent" | "chroma_green" | "white" = transparentBg
-        ? "transparent"
-        : backdropMode === "white"
-          ? "white"
-          : "chroma_green";
+      const targetModel = model || "gemini-nano-banana-3";
+      const modelSupportsNativeTransparent = targetModel.toLowerCase().includes("nano-banana");
+      const effectiveBackdrop: "transparent" | "chroma_green" | "white" =
+        transparentBg && modelSupportsNativeTransparent
+          ? "transparent"
+          : backdropMode === "white"
+            ? "white"
+            : "chroma_green";
 
       // Concise 5-part positive-first Live2D PSD extraction prompt (avoids verbose negative triggers)
       const bgLine =
@@ -1371,7 +1393,7 @@ async function startServer() {
         "Role: Live2D Cubism PSD layer-separation artist.",
         `Extract ONLY the single layer "${layerName}" from Image 1.`,
         instruction,
-        "Seamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, and shading identical to Image 1.",
+        "Seamlessly inpaint only small occluded areas behind overlapping parts while keeping all visible pixels, lineart, tiny accessory proportions, and shading identical to Image 1 (zero floating wire rims, zero stray dust specks, zero seam lines).",
         `Lock exact framing, scale, aspect ratio, and (x, y) pixel coordinates of Image 1 (no zoom, recenter, or shift). ${bgLine}`,
         fiducialLine,
       ]
@@ -1381,7 +1403,7 @@ async function startServer() {
       const refs = !isCroppedFace && referenceImage ? [sourceImage, referenceImage] : [sourceImage];
       const result = await generateImageWithProvider({
         provider,
-        model: model || "gemini-nano-banana-3",
+        model: targetModel,
         prompt,
         references: refs,
         aspectRatio: aspectRatio || (isCroppedFace ? "1:1" : "2:3"),
@@ -1427,8 +1449,8 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, () => {
-    console.log(`[Grimoire Atelier] listening on http://localhost:${PORT}`);
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`[Grimoire Atelier] listening on http://0.0.0.0:${PORT}`);
   });
 }
 

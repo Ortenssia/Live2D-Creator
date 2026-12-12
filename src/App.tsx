@@ -42,13 +42,16 @@ import {
   alignAndStripFiducialMarkers,
   alignLayerByEdgeCorrelation,
   detectFakeCheckerboard,
+  inspectOpaqueBackdrop,
   loadImage,
   prepareSourceImageForApi,
   prepareSourceImageWithFiducials,
+  preserveVisibleOriginalPixels,
   readFileAsDataUrl,
   renderParentLayerAsSource,
   splitPairedImageAtMidline,
 } from "./utils/imageProcessing";
+import { calibrateOverlayOpacity, cleanIsolatedLayerArtifacts } from "./utils/qaInspection";
 import { LayerTreeSidebar } from "./components/LayerTreeSidebar";
 import { CanvasStage } from "./components/CanvasStage";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -580,6 +583,7 @@ export function App() {
     cropRegion?: SplitLayer["cropRegion"];
     aspectRatio?: string;
     providerSlot: number;
+    skipPixelLock?: boolean;
   }) => {
     const useFiducials = Boolean(settings.useFiducialMarkers);
     const cropRegion = options.useLocalCrop ? options.cropRegion : undefined;
@@ -618,36 +622,68 @@ export function App() {
         options.providerSlot + attempt,
       );
 
+      let detectedOpaqueMatte: "white" | "chroma_green" | null = null;
       if (useTransparent) {
         const chk = await detectFakeCheckerboard(result.imageDataUrl);
         if (chk.isFakeCheckerboard) {
           forceChromaFallback = true;
           continue;
         }
+        const opaqueCheck = await inspectOpaqueBackdrop(result.imageDataUrl);
+        if (opaqueCheck.isSolidOpaqueBorder) {
+          if (opaqueCheck.detectedMatteMode) {
+            detectedOpaqueMatte = opaqueCheck.detectedMatteMode;
+          } else {
+            forceChromaFallback = true;
+            continue;
+          }
+        }
       }
 
-      autoMatteRecommended = forceChromaFallback ? true : result.autoMatteRecommended;
+      autoMatteRecommended =
+        forceChromaFallback || Boolean(detectedOpaqueMatte) || result.autoMatteRecommended;
       resolvedMatteMode = forceChromaFallback
         ? "chroma_green"
-        : result.matteMode || (useTransparent ? "white" : "chroma_green");
+        : detectedOpaqueMatte || result.matteMode || (useTransparent ? "white" : "chroma_green");
+
+      const matteBeforeAlign = autoMatteRecommended
+        ? { mode: resolvedMatteMode, threshold: 26 }
+        : undefined;
 
       if (useFiducials && prepared.geometry) {
         const aligned = await alignAndStripFiducialMarkers(result.imageDataUrl, prepared.geometry);
         if (aligned.detectedCount > bestFiducialCount) {
           bestFiducialCount = aligned.detectedCount;
-          bestDataUrl = aligned.alignedDataUrl;
+          bestDataUrl = options.skipPixelLock
+            ? aligned.alignedDataUrl
+            : await preserveVisibleOriginalPixels(
+                aligned.alignedDataUrl,
+                options.baseSourceUrl,
+                { cropRegion },
+              );
           bestSummary = aligned.summary;
         }
         if (aligned.detectedCount >= 2) break;
       } else {
-        // Default clean path: translation-only edge cross-correlation (zero fiducials, zero scaling blur)
+        // Default clean path: translation-only edge cross-correlation on matted foreground + guarded pixel-lock
         const aligned = await alignLayerByEdgeCorrelation(
           result.imageDataUrl,
           options.baseSourceUrl,
-          { cropRegion },
+          { cropRegion, matteBeforeAlign },
         );
-        bestDataUrl = aligned.alignedDataUrl;
-        bestSummary = aligned.summary;
+        bestDataUrl = options.skipPixelLock
+          ? aligned.alignedDataUrl
+          : await preserveVisibleOriginalPixels(
+              aligned.alignedDataUrl,
+              options.baseSourceUrl,
+              { cropRegion },
+            );
+        const driftMag = Math.hypot(aligned.shiftXPx, aligned.shiftYPx);
+        const driftWarn =
+          driftMag >= 24 ? ` · ⚠检测到较大位移(${Math.round(driftMag)}px)，建议差值质检复核` : "";
+        bestSummary = options.skipPixelLock
+          ? `${aligned.summary} · 补全保洁${driftWarn}`
+          : `${aligned.summary} · 原画无损保真${driftWarn}`;
         break;
       }
     }
@@ -694,12 +730,35 @@ export function App() {
           cropRegion: layer.cropRegion,
           aspectRatio: layer.aspectRatio,
           providerSlot,
+          skipPixelLock:
+            Boolean(layer.isCoarseParent) ||
+            ["face", "back_hair", "front_hair", "neck", "torso", "topwear", "leg"].includes(layer.role),
         });
+
+      let nextOpacity = layer.opacity;
+      let calibrationNote = "";
+      if (layer.role === "blush" || layer.variantKind === "blush") {
+        try {
+          const cal = await calibrateOverlayOpacity({
+            layerImageUrl: alignedDataUrl,
+            sourceImageUrl,
+            cropRegion: layer.useLocalCrop ? layer.cropRegion : undefined,
+            currentOpacity: layer.opacity,
+          });
+          if (cal.changed) {
+            nextOpacity = cal.recommendedOpacity;
+            calibrationNote = ` · ${cal.summary}`;
+          }
+        } catch {
+          // Keep default opacity if calibration cannot sample surrounding skin
+        }
+      }
 
       handleUpdateLayer(layerId, {
         imageUrl: alignedDataUrl,
         status: "done",
         errorMessage: undefined,
+        opacity: nextOpacity,
         removeWhiteBg: autoMatteRecommended,
         matteMode,
       });
@@ -710,13 +769,13 @@ export function App() {
           ...m,
           status: "done",
           durationSec: sec,
-          text: `已完成「${layer.name}」提取（${sec}s · ${summary}${fallbackNote}）。`,
+          text: `已完成「${layer.name}」提取（${sec}s · ${summary}${calibrationNote}${fallbackNote}）。`,
           steps: [
             {
               id: layer.id,
               label: layer.name,
               status: "done",
-              detail: `${sec}s · ${summary}${fallbackNote}`,
+              detail: `${sec}s · ${summary}${calibrationNote}${fallbackNote}`,
             },
           ],
         }));
@@ -801,7 +860,9 @@ export function App() {
           providerSlot: 0,
         });
 
-      const split = await splitPairedImageAtMidline(alignedDataUrl);
+      const split = await splitPairedImageAtMidline(alignedDataUrl, {
+        matteBeforeSplit: autoMatteRecommended ? { mode: matteMode, threshold: 26 } : undefined,
+      });
       // Remember character-perspective chirality:
       // viewer-LEFT half = character's RIGHT side (`rightCharLayer`)
       // viewer-RIGHT half = character's LEFT side (`leftCharLayer`)
@@ -1289,7 +1350,15 @@ export function App() {
               groups={groups}
               layers={layers}
               selectedLayerId={selectedLayerId}
+              busy={batchRunning}
               onSelectLayer={setSelectedLayerId}
+              onExtractLayer={(lid) => {
+                void extractLayerById(lid, true)
+                  .then(() => showNotice("已按质检定位完成定向重拆"))
+                  .catch((err) =>
+                    showNotice(`定向重拆失败：${err instanceof Error ? err.message : String(err)}`),
+                  );
+              }}
               onUploadSourceImage={(f) => void handleUploadSourceImage(f)}
               onOpenGenerator={() => setActiveTab("generate")}
             />
@@ -1321,6 +1390,41 @@ export function App() {
                   );
               }}
               onExtractPaired={(lid) => void extractPairedLayersById(lid)}
+              onAutoCalibrateOpacity={async (lid) => {
+                const target = layers.find((l) => l.id === lid);
+                if (!target?.imageUrl || !sourceImageUrl) return;
+                try {
+                  const res = await calibrateOverlayOpacity({
+                    layerImageUrl: target.imageUrl,
+                    sourceImageUrl,
+                    cropRegion: target.useLocalCrop ? target.cropRegion : undefined,
+                    currentOpacity: target.opacity,
+                  });
+                  if (res.changed) {
+                    handleUpdateLayer(lid, { opacity: res.recommendedOpacity });
+                  }
+                  showNotice(res.summary);
+                } catch (err) {
+                  showNotice(`校准失败：${err instanceof Error ? err.message : String(err)}`);
+                }
+              }}
+              onCleanLayerArtifacts={async (lid) => {
+                const target = layers.find((l) => l.id === lid);
+                if (!target?.imageUrl) return;
+                try {
+                  const res = await cleanIsolatedLayerArtifacts(target.imageUrl);
+                  if (res.removedComponents > 0) {
+                    handleUpdateLayer(lid, { imageUrl: res.cleanedDataUrl });
+                    showNotice(
+                      `已清理 ${res.removedComponents} 处孤立噪点/浮线（共 ${res.removedPixels} px）`,
+                    );
+                  } else {
+                    showNotice("当前图层非常干净，未发现孤立噪点或悬浮细线");
+                  }
+                } catch (err) {
+                  showNotice(`清理失败：${err instanceof Error ? err.message : String(err)}`);
+                }
+              }}
               onUploadLayerImage={(lid, f) => void handleUploadLayerImage(lid, f)}
               onClearLayerImage={(lid) =>
                 handleUpdateLayer(lid, { imageUrl: null, status: "pending", errorMessage: undefined })
